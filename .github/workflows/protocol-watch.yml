@@ -1,0 +1,23 @@
+# Daily check that the archive tools know every transaction type and field type of the pinned xrpld
+# release (XRPLD_VERSION), and that no newer stable xrpld release is out. Same check as ./build.sh.
+# A failed run means: update tx_types.rs / meta_decode.rs / XRPLD_VERSION (see README,
+# "Supported xrpld release"). It also fails if the check could not run, so a broken watcher is seen.
+name: protocol-watch
+
+on:
+  schedule:
+    - cron: "0 1 * * *" # daily, 01:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare with xrpld
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/watch_protocol.py

@@ -84,7 +84,11 @@ are enabled:
 | A type exists only on xrpld `develop` | warning, build continues |
 | GitHub or the mainnet server cannot be reached | warning, build continues |
 
-When the build stops:
+The same check runs every day on GitHub (`.github/workflows/protocol-watch.yml`, 01:00 UTC), so a
+new xrpld release is noticed even when nobody builds. A failed run is emailed by GitHub; it also
+fails if the check could not run.
+
+When the build stops (or the daily run fails):
 
 1. Add each listed transaction type to `tx_types.rs` (number and name from xrpld's
    `include/xrpl/protocol/detail/transactions.macro` at that release).
