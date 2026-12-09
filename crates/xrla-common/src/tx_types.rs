@@ -1,6 +1,7 @@
 //! Transaction type code -> name, as xrpld stores it in `Transactions.TransType`.
 //!
-//! GENERATED from rippled's `include/xrpl/protocol/detail/transactions.macro` (commit 5a5ad8673):
+//! GENERATED from rippled's `include/xrpl/protocol/detail/transactions.macro` (commit 5a5ad8673;
+//! 93-95 added from release 3.5.0):
 //! the third argument of each `TRANSACTION(tag, code, Name, ...)` is the string `TxFormats` uses
 //! (`format->getName()` in `STTx::getMetaSQL`). Do not edit by hand; regenerate from the macro.
 //!
@@ -90,6 +91,9 @@ pub fn tx_type_name(code: u16) -> Option<&'static str> {
         90 => "SponsorshipTransfer",
         91 => "SponsorshipSet",
         92 => "ConfidentialMPTMirrorUpdate",
+        93 => "ConfidentialMPTHolderKeyUpdate",
+        94 => "TransactionProposalCancel",
+        95 => "TransactionProposalCreate",
         100 => "EnableAmendment",
         101 => "SetFee",
         102 => "UNLModify",

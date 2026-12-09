@@ -33,8 +33,12 @@ reasoning,
 
 ## Build & run
 
+Build with `./build.sh`, not plain `cargo build`: it checks first that the tools know xrpld's
+current transaction and field types (see [Supported xrpld release](#supported-xrpld-release)).
+
 ```bash
-cargo build --release
+./build.sh                       # protocol check, then cargo build --release
+# SKIP_PROTOCOL_CHECK=1 ./build.sh # build without the check
 export PATH="$(pwd)/target/release:$PATH"
 
 # Export a ledger range from a (stopped) xrpld NuDB snapshot.
@@ -54,6 +58,43 @@ xrla-inspect --chunk ./chunks/xrla_1_0105277428_0105277478.xrla
 xrla-inspect --chunk ./chunks/xrla_1_0105277428_0105277478.xrla --ledger 105277430
 xrla-inspect --chunk ./chunks/xrla_1_0105277428_0105277478.xrla --tx-hash <64-char hex tx hash>
 ```
+
+## Supported xrpld release
+
+`XRPLD_VERSION` names the xrpld release whose transaction types and field types the tools know
+(today `3.5.0`). The tools read inside transactions in two places, both in `crates/xrla-common/src/`:
+
+| File | What it holds | Used by |
+|---|---|---|
+| `tx_types.rs` | transaction type number -> name (`0` -> `Payment`), from xrpld's `transactions.macro` | `xrla-import` (`--txdb`) |
+| `meta_decode.rs` | how to read each field type in metadata, from xrpld's `SField.h` | `xrla-import`, `xrla-index`, `xrla-inspect`, `xrla-difftest` |
+
+A transaction type or field type missing from these makes the import stop with an error on the
+first ledger that has it (by design: it never writes a guessed row). The export is not affected:
+it copies ledgers as bytes and checks them by hash.
+
+`./build.sh` runs `tools/watch_protocol.py` first. It downloads xrpld's lists from GitHub for the
+pinned release, the latest stable release and `develop`, and asks a mainnet server which amendments
+are enabled:
+
+| Finding | Result |
+|---|---|
+| The pinned release has a type the tools lack | build stops |
+| A newer stable xrpld release is out | build stops |
+| A type exists only on xrpld `develop` | warning, build continues |
+| GitHub or the mainnet server cannot be reached | warning, build continues |
+
+When the build stops:
+
+1. Add each listed transaction type to `tx_types.rs` (number and name from xrpld's
+   `include/xrpl/protocol/detail/transactions.macro` at that release).
+2. For a listed field type, add how to read it to `skip_value` in `meta_decode.rs` (wire format
+   from the type's `add()` in xrpld's `src/libxrpl/protocol/ST*.cpp`) with a test.
+3. Set `XRPLD_VERSION` to the new release and run `./build.sh` again.
+
+Chunks already exported stay valid; import them again with the new build if an import had stopped.
+This is the archive tools only: the xrpld version that range and live nodes run is chosen
+separately.
 
 ## Status
 

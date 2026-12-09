@@ -53,6 +53,7 @@ const TYPE_UINT192: u32 = 21;
 const TYPE_UINT384: u32 = 22;
 const TYPE_UINT512: u32 = 23;
 const TYPE_ISSUE: u32 = 24;
+const TYPE_XCHAIN_BRIDGE: u32 = 25;
 const TYPE_CURRENCY: u32 = 26; // 20 bytes
 
 // Field codes the rule depends on (sfields.macro)
@@ -251,6 +252,15 @@ fn skip_value(c: &mut Cursor, type_code: u32) -> Result<()> {
             c.take(len)?;
         }
         TYPE_ISSUE => skip_issue(c)?,
+        // STXChainBridge: LockingChainDoor, LockingChainIssue, IssuingChainDoor, IssuingChainIssue,
+        // each written without a field header (STXChainBridge::add).
+        TYPE_XCHAIN_BRIDGE => {
+            for _ in 0..2 {
+                let len = c.read_vl_len()?;
+                c.take(len)?;
+                skip_issue(c)?;
+            }
+        }
         TYPE_OBJECT => loop {
             let (t, f) = c.read_field_header()?;
             if t == TYPE_OBJECT && f == 1 {
@@ -721,8 +731,24 @@ mod tests {
     }
 
     #[test]
+    fn xchain_bridge_is_skipped_at_the_right_width() {
+        // LockingChainDoor, XRP issue, IssuingChainDoor, issued-currency issue (currency + issuer).
+        let door = |n| cat(&[vec![20u8], a(n).to_vec()]);
+        let bridge = cat(&[
+            hdr(TYPE_XCHAIN_BRIDGE, 1),
+            door(5),
+            vec![0u8; 20],
+            door(6),
+            vec![1u8; 20],
+            a(7).to_vec(),
+        ]);
+        let node = obj(MODIFIED, obj(FINAL, cat(&[bridge, acct(1, a(9))])));
+        assert_eq!(accts(&meta(node)), vec![a(9)]);
+    }
+
+    #[test]
     fn unknown_type_is_an_error_not_a_guess() {
-        let unknown = cat(&[hdr(25, 1), vec![0u8; 8]]); // STI_XCHAIN_BRIDGE, not handled
+        let unknown = cat(&[hdr(12, 1), vec![0u8; 8]]); // 12 is reserved: no such type
         let node = obj(MODIFIED, obj(FINAL, cat(&[unknown, acct(1, a(9))])));
         assert!(affected_accounts(&meta(node)).is_err());
     }
