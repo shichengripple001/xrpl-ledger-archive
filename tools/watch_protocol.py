@@ -7,12 +7,15 @@ with xrpld's own lists: the release the tools are pinned to (XRPLD_VERSION), the
 release, and `develop`. For each missing one it says which amendment brings it and whether mainnet
 has it enabled.
 
+Only a missing type that can reach mainnet fails the check: one that needs no amendment, or whose
+amendment is enabled, holds a validator majority, or is Supported::Yes in the pinned or latest
+stable release. Types whose amendment is Supported::No, and types only on develop, are warnings.
+
 usage: tools/watch_protocol.py [--mainnet=URL]
   --mainnet  server asked for amendment status (default https://s1.ripple.com:51234/)
 
-Exit status: 0 the tools know everything in the pinned release, and it is the latest stable one
-               (types only in develop are printed as warnings);
-             1 something in the pinned release is missing, or a newer stable release is out;
+Exit status: 0 nothing that can reach mainnet is missing (warnings and notes may be printed);
+             1 a type that can reach mainnet is missing;
              2 could not check.
 Set GITHUB_TOKEN to avoid GitHub's anonymous rate limit.
 """
@@ -20,6 +23,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -30,7 +34,7 @@ SFIELD_H = "include/xrpl/protocol/SField.h"
 # Field types the decoder does not need: 0 is "not present"; PathSet (18) appears only in a
 # transaction's Paths, after the fields the import reads; 10001+ are whole objects.
 NOT_NEEDED_FIELD_TYPES = {0, 18}
-# Field types the decoder lacks but which only an amendment not enabled on mainnet can bring.
+# Amendment that brings each field type (SField.h does not say); others count as reachable.
 FIELD_TYPE_AMENDMENT = {25: "XChainBridge"}
 
 
@@ -77,25 +81,60 @@ def ours():
     return codes, ftypes
 
 
+AMENDMENTS_INDEX = "7DB0788C020F02780A673DC74757F23823FA3014C1866E72CC4CD8B226CD6EF4"
+RIPPLE_EPOCH = 946684800  # 2000-01-01 in Unix time
+MAJORITY_WAIT = 14 * 86400  # an amendment activates two weeks after reaching a majority
+
+
+def rpc(url, method, params=None):
+    body = {"method": method, "params": [params or {}]}
+    return json.loads(http(url, json.dumps(body).encode()))["result"]
+
+
 def mainnet_amendments(url):
-    r = json.loads(http(url, json.dumps({"method": "feature"}).encode()))["result"]
-    return {f["name"]: f.get("enabled", False) for f in r["features"].values() if "name" in f}
+    """(name -> enabled, name -> Unix time it activates) for amendments holding a majority now."""
+    feats = rpc(url, "feature")["features"]
+    enabled = {f["name"]: f.get("enabled", False) for f in feats.values() if "name" in f}
+    names = {h.upper(): f["name"] for h, f in feats.items() if "name" in f}
+    node = rpc(url, "ledger_entry", {"index": AMENDMENTS_INDEX, "ledger_index": "validated"})["node"]
+    activates = {}
+    for m in node.get("Majorities", []):
+        m = m["Majority"]
+        name = names.get(m["Amendment"].upper())
+        if name:
+            activates[name] = m["CloseTime"] + RIPPLE_EPOCH + MAJORITY_WAIT
+    return enabled, activates
 
 
-def missing(up, ref, have_tx, have_ft, enabled):
-    """Lines for every transaction type / field type `ref` has and the tools lack."""
+def missing(up, ref, have_tx, have_ft, mainnet):
+    """(key, line, can reach mainnet) for every transaction / field type `ref` has and the tools lack.
+
+    A type can reach mainnet when it needs no amendment, or its amendment is enabled, or the
+    release marks the amendment Supported::Yes (validators running it can vote it in).
+    """
     txs, fts, sup = up[ref]
+    enabled, activates = mainnet
 
-    def status(amend):
+    def judge(amend):
         if amend is None:
-            return "no amendment"
-        on = "ENABLED on mainnet" if enabled.get(amend) else "not enabled on mainnet"
-        return f"amendment {amend}, supported={sup.get(amend, '?')}, {on}"
+            return "no amendment", True
+        if enabled.get(amend):
+            return f"amendment {amend} ENABLED on mainnet", True
+        if amend in activates:
+            days = max(0, (activates[amend] - time.time()) / 86400)
+            return f"amendment {amend} has a validator majority, activates in {days:.0f} days", True
+        if sup.get(amend) == "yes":
+            return f"amendment {amend} is Supported::Yes (can be voted in)", True
+        return f"amendment {amend} is Supported::{sup.get(amend, '?').capitalize()} (cannot be voted in yet)", False
 
-    out = [f"transaction type {c} {txs[c][0]}: {status(txs[c][1])}" for c in sorted(set(txs) - have_tx)]
+    out = []
+    for c in sorted(set(txs) - have_tx):
+        why, reach = judge(txs[c][1])
+        out.append((("tx", c), f"transaction type {c} {txs[c][0]}: {why}", reach))
     for c in sorted(fts - have_ft - NOT_NEEDED_FIELD_TYPES):
         amend = FIELD_TYPE_AMENDMENT.get(c)
-        out.append(f"field type {c}: missing from meta_decode.rs" + (f" ({status(amend)})" if amend else ""))
+        why, reach = judge(amend) if amend else ("amendment unknown", True)
+        out.append((("field", c), f"field type {c} missing from meta_decode.rs: {why}", reach))
     return out
 
 
@@ -109,7 +148,7 @@ def main():
             up[ref] = (tx_types(upstream_file(ref, TX_MACRO)),
                        field_types(upstream_file(ref, SFIELD_H)),
                        supported(upstream_file(ref, FEATURES)))
-        enabled = mainnet_amendments(args.get("mainnet", "https://s1.ripple.com:51234/"))
+        mainnet = mainnet_amendments(args.get("mainnet", "https://s1.ripple.com:51234/"))
     except Exception as e:  # network or parse failure: say so, never report "all fine"
         print(f"could not check: {e}", file=sys.stderr)
         return 2
@@ -120,22 +159,24 @@ def main():
 
     have_tx, have_ft = ours()
     print(f"tools pinned to xrpld {pinned} (XRPLD_VERSION); latest stable release {latest}")
-    miss_pinned = missing(up, pinned, have_tx, have_ft, enabled)
-    fail = [f"MISSING ({pinned}): {l}" for l in miss_pinned]
-    seen = set(miss_pinned)
+    fail, warn, seen = [], [], set()
+    for ref in dict.fromkeys((pinned, latest)):
+        for key, line, reach in missing(up, ref, have_tx, have_ft, mainnet):
+            if key not in seen:
+                seen.add(key)
+                (fail if reach else warn).append(f"{'MISSING' if reach else 'warning'} ({ref}): {line}")
+    for key, line, _ in missing(up, "develop", have_tx, have_ft, mainnet):
+        if key not in seen:
+            warn.append(f"warning (develop only): {line}")
     if latest != pinned:
-        miss_latest = missing(up, latest, have_tx, have_ft, enabled)
-        fail.append(f"xrpld {latest} is out: add what it brings, then set XRPLD_VERSION to {latest}")
-        fail += [f"MISSING ({latest}): {l}" for l in miss_latest if l not in seen]
-        seen |= set(miss_latest)
-    warn = [f"warning (develop only): {l}" for l in missing(up, "develop", have_tx, have_ft, enabled)
-            if l not in seen]
+        note = "add what it can bring to mainnet, then" if fail else "nothing in it can reach mainnet that the tools lack;"
+        print(f"  note: xrpld {latest} is out: {note} set XRPLD_VERSION to {latest}")
     for l in fail + warn:
         print("  " + l)
     if not fail and not warn:
         print("  nothing missing")
     if fail:
-        print("Fix crates/xrla-common/src/tx_types.rs / meta_decode.rs (and XRPLD_VERSION) before building.")
+        print("Fix crates/xrla-common/src/tx_types.rs / meta_decode.rs before building.")
     return 1 if fail else 0
 
 

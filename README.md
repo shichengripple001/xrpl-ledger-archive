@@ -79,14 +79,18 @@ are enabled:
 
 | Finding | Result |
 |---|---|
-| The pinned release has a type the tools lack | build stops |
-| A newer stable xrpld release is out | build stops |
+| A type the tools lack **can reach mainnet**: it needs no amendment, or its amendment is enabled, holds a validator majority (the message says in how many days it activates), or is `Supported::Yes` in the pinned or latest stable release | build stops |
+| A type the tools lack, but its amendment is `Supported::No` (validators cannot vote it in yet) | warning, build continues |
 | A type exists only on xrpld `develop` | warning, build continues |
+| A newer stable xrpld release is out | note: bump `XRPLD_VERSION` when convenient; stops the build only if it has a type that can reach mainnet |
 | GitHub or the mainnet server cannot be reached | warning, build continues |
 
+Stopping at `Supported::Yes` gives weeks of notice before an amendment can be on mainnet (it
+activates two weeks after reaching a majority), and before then xrpld can still change a type.
+
 The same check runs every day on GitHub (`.github/workflows/protocol-watch.yml`, 01:00 UTC), so a
-new xrpld release is noticed even when nobody builds. A failed run is emailed by GitHub; it also
-fails if the check could not run.
+new type is noticed even when nobody builds. A failed run is emailed by GitHub; it also fails if the
+check could not run.
 
 When the build stops (or the daily run fails):
 
