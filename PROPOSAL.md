@@ -16,7 +16,7 @@ a query service built on them that can replace s2 (Clio) without ScyllaDB.
 |---|---|
 | **The tool** | Works on recent ledgers: export, verify without a node, look up accounts and transactions, load into xrpld |
 | **Loading xrpld** | Three months in 9 hours, against about 14 days from peers (**estimate**). Six months in 26 hours |
-| **The query service** | The parts work together in tests: router, live nodes, range nodes. One range node has served 6 months correctly. Whether two copies carry the real load of old requests still has to be tested |
+| **The query service** | The parts work together in tests: router, live nodes, range nodes. One range node has served 6 months correctly. With a change to xrpld's database access, one node answered 371 real requests a second with no failures; we estimate that about 100 a second land on it, and we expect it to be the busiest range. Still to do: the same change on live nodes |
 | **Cost** | **Estimated, not a quote:** about $100,000–150,000 a year for mainnet. Clio is estimated at $257,000–310,000, but its database cost covers three networks, so the saving is not proven yet. See "Cost" |
 | **Not done** | Exporting all of history, publishing the files, the NFT-only methods, production |
 
@@ -307,7 +307,7 @@ fixed set of chunks. A router in front sends each request to the right node.
   a stored ledger. So the live nodes carry most of the load.
 - **Old ledgers get far more requests than Clio's age metric shows.** The metric gives ~41 requests/s
   for ledgers more than 100,000 behind the tip (30 days; ~73 in the month before). It cannot see
-  `tx` lookups by hash or `account_tx` paging into old history. See "Demand on a range node".
+  `tx` lookups by hash or `account_tx` paging into old history. See "Estimated rate that lands on the range".
 
 ### One live node, measured (2026-12-22)
 
@@ -348,17 +348,19 @@ started). Earlier, higher figures came from synthetic requests or repeated ones;
 | Part | Status | What it does |
 |---|---|---|
 | **Live xrpld nodes** | Existing, unchanged | Current state, the newest ~2 weeks (`online_delete`), `submit`, `fee`, subscriptions. Start from the latest chunk instead of a long P2P backfill. |
-| **Range xrpld nodes** | xrpld in archive mode, tested with 6 months on one node | Serve a fixed set of months, read-only, with `[workers] 32`. Planned: about 6 recent months per node. A new copy starts from a disk snapshot (not timed yet) or is rebuilt from chunks. |
+| **Range xrpld nodes** | xrpld in archive mode, tested with 6 months on one node | Serve a fixed set of months, read-only, with `[workers] 32` and `read_connections=16`. Planned: about 6 recent months per node. A new copy starts from a disk snapshot (not timed yet) or is rebuilt from chunks. |
 | **Router** | Built (`xrpl-router`, ~2,000 lines of Rust), tested end to end | Routes by ledger, walks `account_tx` across node groups, finds `tx` and ledger hashes, fails over between replicas, passes WebSocket clients to live nodes. No indexes and no manifest: it reads each node's `complete_ledgers`, so appending a chunk needs no router change. |
 | **Chunk pipeline** | Exists, except the publisher | Export on a non-serving xrpld, `--verify-only`, import with `--txdb`. |
 
-### Changes xrpld needs (range nodes only)
+### Changes xrpld needs
 
-**Built, and used in every range node test in this document**, including the 3- and 4-month load tests:
-stable xrpld 3.4.1 plus a 9-line change that adds `--archive`. Source: branch
+Two changes to stable xrpld 3.4.1: `--archive` (9 lines) and `read_connections` (about 150 lines, new on
+2026-12-23, **not published yet**).
+
+**`--archive` was used in every range node test in this document**, including the 3- and 4-month load tests. Source: branch
 [`archive-flag-3.4.1`](https://github.com/shichengripple001/rippled/tree/archive-flag-3.4.1), described
 in its [`ARCHIVE_MODE.md`](https://github.com/shichengripple001/rippled/blob/archive-flag-3.4.1/ARCHIVE_MODE.md).
-Live nodes run the official release, unchanged.
+Live nodes run the official release, unchanged; they may need `read_connections` too (see point 2).
 
 Tested on a real chunk (see "PoC results"): stock xrpld already serves an imported range when it is
 started with peers off and the range forced present. What was missing, and what is left:
@@ -368,11 +370,18 @@ started with peers off and the range forced present. What was missing, and what 
    tests can set it; there is no config option). One thread held the node to ~6,500 requests/s with
    2 of 16 cores busy. A 9-line patch to `Main.cpp` adds `--archive` (no peers, multi-threaded RPC).
    With it the same node served 11,200 requests/s on the Clio-weighted mix.
-2. **Serve any range it holds:** not needed in the tested setup. `account_tx` worked on a range that
+2. **Several database connections for `account_tx` and `tx`, `read_connections`.** Stock xrpld sends all
+   of these lookups through one locked connection to `transaction.db`, one at a time. On a range node
+   that file is about 1 TB, so each lookup waits for the disk while the others queue. The change adds a
+   setting in `[sqlite]` for the number of read-only connections. The default is 1, which is today's
+   behaviour. We use 16: in a direct test of the database, 16 connections reached the disk's 16,000 IOPS
+   limit. Checked: 2,000 recorded requests answered the same with and without it, and unit tests for the
+   setting and for `account_tx` and `tx`. **Not tested on a live node**, which also writes to that file.
+3. **Serve any range it holds:** not needed in the tested setup. `account_tx` worked on a range that
    does not reach the live tip.
-3. **Requests for `validated`:** resolve to the last ledger of the range, so the router must not
+4. **Requests for `validated`:** resolve to the last ledger of the range, so the router must not
    send them to range nodes. `current` is not tested.
-4. **Later:** adding a month without a restart. Each start takes 35–40 minutes (see "Sizing").
+5. **Later:** adding a month without a restart. Each start takes 35–40 minutes (see "Sizing").
 
 Evidence that the change is narrow: of the 25 query handlers we would serve (rippled `develop`,
 2026-11-12), most read only a ledger view. Six use the ledger lookup service (`account_tx`, `tx`,
@@ -419,8 +428,11 @@ node serves.
 
 The replay repeated its requests, so caching probably helped: use it to judge the router, not to
 count live nodes. The 3- and 4-month range node load tests, and the live node test above, went
-straight to the node, to measure the node alone. **Still to do:** load through the router with a
-range node holding several months.
+straight to the node, to measure the node alone.
+
+**The router's cache saves little for old ledgers.** With real requests from Clio's logs, 79% of
+those sent to the router still reached the range node. The rest were answered from the cache or by the
+live node; the two were not counted apart.
 
 ### Write path
 
@@ -451,7 +463,7 @@ range node holding several months.
 | Range node with 4 months | **Done:** 119 of 119 own checks; load test below |
 | Live node under real Clio requests | **Done**, see above |
 | **Range node with 6 months** | **Done:** 177 of 177 own checks; load tests below |
-| Range node under recorded requests for old ledgers | **Not done, needed next.** See "Demand on a range node" |
+| **Range node under real requests from Clio's logs** | **Done:** no failures at 371 requests a second with `read_connections=16`, against an estimated 100; see below |
 | Start a node from a disk snapshot | Not done |
 | Several live nodes together, over a real network | Not done |
 
@@ -473,6 +485,39 @@ requests got no answer within 2 minutes, all of them `gateway_balances` (median 
 large token issuers need a limit or a cache. `account_tx`, `book_offers` and `tx` had medians of 0.8 to
 0.9 s, `account_info` and `ledger` 0.3 s.
 
+**This mix is too easy on `account_tx` and `tx`:** they are about 12% of it. In real requests for old
+ledgers they are most of the traffic, so the next test, not this one, shows what a range node can do.
+
+**Real requests from Clio's logs, on one range node alone** (2026-12-23). Only the requests that the
+router passes on to this range, sent straight to the node for 2 minutes per rate, with `read_connections=16`.
+This is the newest range, which we expect to be the busiest. We estimate that about 100 requests a second land on it (see "Estimated rate that lands on the range").
+
+| Requests/s sent to the node | Failed | Half answered within | 95% answered within | Reads served from memory |
+|---|---|---|---|---|
+| 125, disk cache emptied just before | 0 of 14,993 | 3 ms | 143 ms | 54% |
+| 189, disk cache emptied just before | 0 of 22,782 | 3 ms | 173 ms | 59% |
+| **371, after 2 minutes of other requests** | **0 of 44,588** | **4 ms** | **237 ms** | **72%** |
+
+- **One node served 3.8 times the estimated rate with no failures**, using about 55% of its disk limit.
+- **A node that has just started needs a few minutes first.** Sent 370 requests a second straight
+  after its disk cache was emptied, it fell up to 12 seconds behind and refused 0.35%.
+
+**The same kind of requests through the router, with one live node:**
+
+| Requests/s that reached the range node | xrpld on the range node | Half answered within | Failed, both nodes together |
+|---|---|---|---|
+| 89 (it could not keep up) | `--archive` only | 4,445 ms | 4.7% |
+| 125, the same requests | with `read_connections=16` | 64 ms | 0 of 57,072 |
+| 183 | with `read_connections=16` | 141 ms | 1.9% |
+| 308 | with `read_connections=16` | 657 ms | 14.4% |
+
+- **xrpld's single database connection was the limit.** The first two rows are the same requests; only
+  xrpld changed. Without the change the disk was used at under half its limit while requests queued.
+- **The failures in the last two rows came from the live node**, which did not have the change: 11,791
+  of its 254,186 requests failed, against 27 of 229,027 on the range node. The router took it out of
+  service 18 times, and there was no second live node. Its log shows many waits for its one database
+  connection, so live nodes probably need the change too. Not tested.
+
 ### Sizing a range node
 
 - **Memory follows the state at the end of the range, not the number of months.** xrpld uses about 28
@@ -485,27 +530,41 @@ large token issuers need a limit or a cache. `account_tx`, `book_offers` and `tx
 - **Range nodes need provisioned IOPS.** At gp3's default 3,000 IOPS one node served 59 requests/s in
   an earlier test, and starting took 20 minutes even with a small database.
 
-**Demand on a range node** (all of mainnet Clio's traffic together, for the newest 6-month range):
+#### Estimated rate that lands on the range
 
-| Requests | Per second, average |
+**About 100 requests a second** (**estimate**) land on the newest 6-month range. **We expect this to be the
+busiest range:** it sits right behind the live nodes, and of the requests that name an old ledger in it, 83% ask for its
+newest month. The rate on older ranges has not been measured. The 100 is the total from
+all public mainnet Clio servers, not per server. It is about 5% of their ~2,130 requests a second; most of
+the rest is for recent ledgers and goes to the live nodes.
+
+How it is estimated (2026-12-23):
+
+1. We took real requests from the logs of the five public mainnet Clio servers: 7 samples of 2 minutes, 5 hours apart.
+2. We removed those that cannot need this range, and sent the rest through our router, with a live node.
+3. The router asks the live node first and passes on only what it cannot answer. **82,363 requests in 840
+   seconds reached the range node: 98 a second.**
+
+| What lands on the range | Per second |
 |---|---|
-| State at an old ledger (`account_info`, `book_offers`, ...), from the age metric | ~16–19 (**estimate**) |
-| `account_tx` reaching the range | 51, and up to 83 |
-| Lookups by hash that live nodes cannot answer, asked on every range | ~23 |
-| **Total** | **~90–125** |
+| `account_tx`, newest first, when the live node does not hold enough | ~53 |
+| `account_tx`, oldest first | ~17 |
+| `tx` by hash, not found on the live node | ~16 |
+| `ledger` | ~11 |
+| Everything else | ~2 |
 
-- **How it was measured (2026-12-23):** 122,000 recorded Clio requests, 480 seconds spread over 48
-  hours. A sample of the `tx` and `account_tx` ones was looked up in a live node and in the 6-month
-  database, to see which one holds the answer.
-- **Over a third of it finds nothing** in this range: accounts with no rows here, and transactions
-  that are older or do not exist. The router remembers unknown hashes for a minute, which is not
-  counted here and lowers the real number.
-- **Compared with capacity:** 122 requests/s per node, ~244 for two copies. That covers the average,
-  **but not proven for peaks:** the 5-minute peaks of the state requests alone are several times their
-  average. The real mix also differs from the load test: it is mostly `account_tx` and `tx`, which
-  share one database connection. **Test next: the recorded old requests against a range node.**
-- **Older ranges get most of these too:** hash lookups go to every range, and ~40 `account_tx` a second
-  continue past this one.
+- **How good the estimate is:** an earlier count from other log samples (8 minutes over 48 hours) gave
+  90–125. Clio served `tx` and `account_tx` at the same rate during the samples as over 30 days (202 against
+  200 a second). The share that needs old ledgers was only measured on 22–23 December.
+- **What could change it:** the test live node holds 27 days; with 2 weeks, more requests land on the range.
+  Some "oldest first" requests would really start in older ranges, so it would be lower.
+- **Busy times** (calculated from 30 days of Clio's `tx` and `account_tx` counters): below ~150 a second
+  for 99% of the time and ~290 for 99.9%. The busiest 5 minutes were 15 times normal, about 1,500 a second
+  if they hit old ledgers in the same way. Two copies would refuse part of that.
+- **Older ranges** also get the hash lookups that the live nodes cannot answer, because those go to every range.
+
+**Copies:** one node is enough for the estimated rate. The second copy keeps the service up when one
+fails or restarts (about 40 minutes).
 
 **Plan: about 7 TB per range**, which is about 6 recent months, or many more months of old history.
 Twelve months per range is possible later and needs fewer nodes, but it needs a 256 GB machine for
@@ -515,8 +574,8 @@ the import and has not been tested.
 
 | | Count | Why |
 |---|---|---|
-| Range nodes | 14 | ~43 TB in 7 ranges, 2 copies each. **Set by disk size; may need a third copy or faster lookups once peaks are tested** |
-| Live nodes | 4 | ~2,600 requests/s at 1,000 per node is 3, plus 1 spare. A spike like 2 December's would probably see some requests refused |
+| Range nodes | 14 | ~43 TB in 7 ranges, 2 copies each. **Set by disk size.** Two copies are for failures; the recorded requests did not show a need for a third |
+| Live nodes | 4 | ~2,600 requests/s at 1,000 per node is 3, plus 1 spare. A spike like 2 December's would probably see some requests refused. Heavy `account_tx` traffic lowers the 1,000: see the recorded-request test |
 | Routers | 2–3 | Stateless |
 | **Total** | **20–21** | |
 
@@ -551,7 +610,7 @@ s2 is Clio with full history. The new service takes over in steps, and each one 
 
 | Step | Status |
 |---|---|
-| 1. Prove the parts on recent months: tool, range node, live node, router | Mostly done. Left: a range node under recorded requests for old ledgers |
+| 1. Prove the parts on recent months: tool, range node, live node, router | Mostly done. Left: `read_connections` on live nodes, and a test of several hours |
 | 2. Settle the file format, then export all of history | Not started. ~110 days in one process (**estimate**), less with ranges in parallel. Needs a stopped full-history node |
 | 3. Load all ranges, two copies each, and set up the live nodes and routers | Not started |
 | 4. Provide the NFT-only methods (`nft_info`, `nft_history`, `nfts_by_issuer`) in a separate service | Not designed |
@@ -611,6 +670,7 @@ router's `RESULTS.md` and `TESTPLAN.md`.
 | Range node with 3, 4 and 6 months: own checks, including the joins between months | The imported database | 90 of 90, 119 of 119, 177 of 177 |
 | New importer against the old one, 3 months | Byte for byte (node store), row by row (accounts) | Everything compared matches; the key file and stored transaction bytes were not compared |
 | Router: routing, paging, lookups, streams, failures, permissions | Nodes asked directly | 1,224 of 1,224 |
+| Range node with `read_connections=16`: 2,000 recorded requests | The same database without the change | 2,000 of 2,000 identical |
 | Router: 20,000 real Clio requests replayed | A reference node | Answers match; only overload refusals differ |
 
 **Is it fast enough?**
@@ -620,11 +680,12 @@ router's `RESULTS.md` and `TESTPLAN.md`.
 | Import, 3 months | 9 h 1 min (old importer 29 h 15 min) | Once per range |
 | Import, 6 months | 25 h 49 min | Once per range |
 | Live node, real Clio requests, 32 workers | 1,000 requests/s, none refused, median 1 ms | ~2,600 for all live nodes together |
-| Range node, 6 months, 32 workers, 30 minutes over all months | 122 requests/s, median 346 ms | ~90–125 on average for two copies together; peaks not tested |
+| **Range node, 6 months, real requests from Clio's logs, `read_connections=16`** | 371 requests/s, none failed, 95% within 237 ms | About 100 land on this range, expected to be the busiest (**estimate**) |
+| Older test without that change: made-up requests spread evenly over all 6 months | 122 requests/s, median 346 ms | Not comparable: real requests mostly ask for the newest month |
 | Range node start, 6 months | 39 min | |
 | Router, real Clio requests, one live node | ~2,000 requests/s, median 1 ms, 0.04% refused; adds about 1 ms; 3,000 WebSocket connections held | |
 
-**Not tested:** a range node under recorded requests for old ledgers and at peak rates, old eras, several live nodes behind a load balancer, live copies of s2 traffic,
+**Not tested:** `read_connections` on a live node, a range node under load for hours or days, old eras, several live nodes behind a load balancer, live copies of s2 traffic,
 smaller machines, 12 months on one node, and starting from a snapshot.
 
 ## Decisions needed
@@ -635,10 +696,11 @@ smaller machines, 12 months on one node, and starting from a snapshot.
 2. **Compression inside the format:** which method, and compressing each section or the whole file.
    Also has to be settled before publishing.
 3. **Hosting and who pays for downloads.** Proposed: see "Distribution".
-4. **Range size: 6 or 12 recent months per node.** 6 works: correct answers, 39-minute start. 12 would double
-   the requests per node, so decide after the test with recorded requests.
+4. **Range size: 6 or 12 recent months per node.** 6 works: correct answers, 39-minute start. 12 would put
+   more requests on each node, but less than double, because hash lookups go to every range anyway. The
+   extra months are quiet: of the requests that name an old ledger, 83% ask for the newest month. 12 months has not been tested.
 5. **xrpld archive mode: submit upstream, or carry it as a patch.** See "Changes xrpld needs". The
-   patch is 9 lines (`--archive`, in `Main.cpp`).
+   patch is 9 lines for `--archive` and about 150 for `read_connections`.
 6. **Verified state proofs:** build or skip.
 7. **Who runs the full export**, and on which stopped full-history node.
 8. **The Clio-only NFT methods:** build them from a chunk-made NFT index, add them to xrpld, or drop
@@ -647,8 +709,8 @@ smaller machines, 12 months on one node, and starting from a snapshot.
 ## Estimates still to be measured
 
 Compression on older eras and on month-size chunks; total archive size; full-history export time on a
-real full-history node, with parallel ranges; import time and state size of old months; a range node
-under recorded requests for old ledgers, and at peak rates; smaller machines for old ranges; several live
+real full-history node, with parallel ranges; import time and state size of old months; live
+nodes with `read_connections`, and a range node under load for hours or days; smaller machines for old ranges; several live
 nodes together over a real network; restoring from a snapshot; the traffic share of the Clio-only NFT
 methods; which methods the old-ledger requests use; engineering effort for Stage 2;
 **mainnet-only ScyllaDB cost** (the $232k/year covers three networks).

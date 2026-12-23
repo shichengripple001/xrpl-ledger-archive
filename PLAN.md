@@ -1089,9 +1089,57 @@ vs. range index) in Phase 1 alongside checkpoint spacing.
       4,491 with 32 workers (median 97 ms) and 4,938 with 64 (median 265 ms), about 6 and 16 workers
       stuck in that line on average. CPU was not full (up to 6 of 8 cores) and the disk answered in
       0.1 ms. Other shared locks (caches) were not measured.
-    - **To do later (not started, not tested):** a small pool of read-only SQLite connections for
-      `account_tx` and `tx`, so they run in parallel. Expected to help live and range nodes, which
-      share this code. Test: the same requests at 1,000-2,000 req/s, and the same answers as stock.
+    - **A pool of read-only SQLite connections for `account_tx` and `tx`:** built 2026-12-23 and tested on
+      a range node, see item 20. **Not tested on a live node.** Test: the same requests at 1,000-2,000
+      req/s, the same answers as stock, and that the node stays in sync while it writes.
+
+20. **Range node under recorded requests for old ledgers, and `read_connections`.** 2026-12-23,
+    6-month store on `xrpld-poc-fh-usw2-01` (16 cores, 128 GB, gp3 at 16,000 IOPS), through the router, with the live
+    node of item 19 in us-east-1. Seven recorded 6-minute stretches of Clio's traffic, 5 hours apart; only requests that
+    may need the range.
+
+    **The mix** (337,269 requests): `account_tx` newest first with no ledger limit 45%, `tx` by hash
+    24%, `account_tx` oldest first 14%, state or `ledger` at an old ledger 13%, other `account_tx` 4%.
+    Our earlier load tests used Clio's mix over *all* traffic, with about 12% `account_tx` and `tx`, so they
+    did not show this limit.
+
+    | | `--archive` only | `read_connections=16` | | |
+    |---|---|---|---|---|
+    | Rate sent | 159/s | 159/s (same requests) | 272/s | 506/s |
+    | Answered | 116/s | 158/s | 267/s | 481/s, failures included |
+    | Median / p95 / p99 | 4,445 / 9,250 / 11,579 ms | 64 / 323 / 695 ms | 141 / 1,363 / 2,349 ms | 657 / 1,910 / 2,650 ms |
+    | Failed | 2,693 of 57,072 | 0 of 57,072 | 1,857 of 97,874 | 26,290 of 182,323 |
+    | Reached the range node | 89/s | 125/s | 183/s | 308/s |
+    | Disk reads/s, per 30 s | 3,500-6,700 | 4,700-8,500 | 7,300-11,900 | 7,800-16,400 |
+
+    - **Cause, shown without changing xrpld:** the same SQL on `transaction.db` with 1, 8 and 16
+      connections (45 s each, cache emptied) gave 45, 622 and 802 lookups/s, and 1,726, 13,414 and 16,345
+      disk reads/s. The lookup rates overstate the gain, because faster runs reach more repeated requests; the disk
+      reads are the fairer comparison.
+    - **The change:** `read_connections=N` in `[sqlite]`, 1 to 256, default 1 (stock behaviour), WAL mode only.
+      `account_tx` and `tx` take a free read-only connection; everything else keeps the shared one. On branch
+      `archive-read-connections-3.4.1`, **not committed or published yet**.
+    - **Checks:** 2,000 recorded requests gave the same answers as the unpatched node on a copy of the same
+      database; 6 unit test suites, 14,359 checks, no failures (only the new suite uses more than 1 connection).
+    - **The failures at 272/s and 506/s came from the one live node** (stock, one connection): 11,791 failed
+      requests and marked down 18 times, against 27 and 0 for the range node. In the first bad minute
+      its log had 8,614 waits for the connection, against about 1,300 a minute at 159/s. So
+      the 506/s run is not a clean test of the range node.
+    - **Start-up is unchanged:** about 40 minutes. Memory after the test: 34 GB.
+    - **The range node alone:** only the requests the router passes on to it (82,363 in 840 seconds, so an
+      estimated 98 a second), sent straight to the node for 2 minutes per rate. `read_connections=16`:
+
+      | Requests/s | Disk cache | Failed | p50 / p95 / p99 | Reads from memory | Disk reads/s |
+      |---|---|---|---|---|---|
+      | 125 | emptied just before | 0 of 14,993 | 3 / 143 / 572 ms | 54% | 3,673 |
+      | 189 | emptied just before | 0 of 22,782 | 3 / 173 / 593 ms | 59% | 5,830 |
+      | 371 | after the 189 step | 0 of 44,588 | 4 / 237 / 622 ms | 72% | 8,901 |
+      | 365 | emptied just before | 156 of 44,588 (`tooBusy`) | 988 / 2,067 / 3,016 ms, up to 12 s behind | not measured | 9,500-13,000 |
+
+      A first version of this test had 60-second timeouts (184 at 370/s, 260 at 681/s). The node logged no job
+      over 1.3 s, and they did not come back with 400 connections opened gradually instead of 1,024 at once,
+      so they most likely came from the test client.
+    - **Next:** `read_connections` on the live test node; several hours at the estimated rate; code review.
 
 ## Early Stage 2 results (moved from PROPOSAL.md, 2026-12-23)
 
