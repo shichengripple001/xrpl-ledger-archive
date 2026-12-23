@@ -127,7 +127,7 @@ range produce the same bytes, and anyone can verify a chunk without trusting whe
 
 **Scope.** Everything below was run on recent ledgers. The detailed checks used one chunk of 150,000
 ledgers (107,147,192 to 107,297,191) and smaller chunks (5,000 to 22,701 ledgers) where named; the
-export and import were then run on six whole months. Nothing has been run on the full history or on older eras. The whole-archive numbers are estimates, in "Size
+export and import were then run on six whole months. The full history has not been run, and no old month has been imported. The whole-archive numbers are estimates, in "Size
 and time".
 
 **Making and loading the chunk**
@@ -219,7 +219,7 @@ and time".
 
 | Item | Notes |
 |---|---|
-| **Export the whole history** | Six recent months are exported, one at a time, from real full-history nodes: 11 to 19 hours each for the first four (as reported; the logs were not checked), about 21 hours for the last two together, uploads included. Old months are much smaller, so all of history is about **17–32 days** one month at a time (**estimate**: ~40 TB at the 55–85 GB an hour of the recent months). Months are independent, so they can be exported in parallel: about 9–16 days on two full-history nodes, 4–8 on four (**estimate**). Several at once on one node should also help, but how much is not measured. Each node is stopped during its export. |
+| **Export the whole history** | Six recent months are exported, one at a time, from real full-history nodes: 11 to 19 hours each for the first four (as reported; the logs were not checked), about 21 hours for the last two together, uploads included. Early ledgers have far fewer transactions, so old months are smaller and export faster. All of history is about **17–32 days** one month at a time (**estimate**: ~40 TB at the 55–85 GB an hour of the recent months). Months are independent, so they can be exported in parallel: about 9–16 days on two full-history nodes, 4–8 on four (**estimate**). Several at once on one node should also help, but how much is not measured. Each node is stopped during its export. |
 | **Import all of history into range nodes** | Six recent months took **25 h 49 min** (measured) and make one range node database of 6.3 TB. All of history is about 7 such databases: about 8 days one after another on one machine, or 1 to 2 days on 7 machines at once (**estimate**, if older ranges of the same size take as long; none has been imported). The second copy of each range would be a disk copy, which has not been timed. Export and download time are extra. |
 | **Publisher** | A tool that writes `manifest.json` (ledger range, `chunk_hash`, size, URL), and torrents if we use them. Not built. |
 | **Hosting** | See "Distribution". Nothing is set up yet. |
@@ -260,7 +260,7 @@ full download is ~19 TB, about $1,700 at S3 list prices, and 100 of them about $
 | One recent 150k chunk | 207.8 GB measured; **93.6 GB compressed, measured** (zstd level 3, 2.22×) |
 | Download of the whole archive (~19 TB) | **estimate**, assuming a full link: 100 Mbps ~17.6 days, 1 Gbps ~42 h, 10 Gbps ~4.2 h, 25 Gbps ~1.7 h. At the ~42 TB upper bound, 2.2× longer |
 | Download of one recent month (~0.45 TB compressed) | **estimate**, assuming a full link: 100 Mbps ~10 h, 1 Gbps ~1 h, 10 Gbps ~6 min |
-| Export of the whole history | **About 17–32 days one month at a time, 9–16 days on two full-history nodes, 4–8 on four** (**estimate**, if time follows file size as in the recent months; no old month has been exported) |
+| Export of the whole history | **About 17–32 days one month at a time, 9–16 days on two full-history nodes, 4–8 on four** (**estimate**, from file size). Early ledgers have far fewer transactions, so old months are smaller and export faster |
 | Import of recent months, with `--txdb` | **One month 1 h 51 min, three months 9 h 1 min, six months 25 h 49 min, measured.** Up to 86 GiB of RAM for three months, 103 GiB for six. Each added month takes longer (see "Limits") |
 | Import of the whole archive | **About 8 days on one machine, or 1 to 2 days on 7** (**estimate**: 7 ranges at the 25 h 49 min measured for six recent months). No old month has been imported |
 | S3 storage | ~19 TB (the 39–42 TB total divided by the measured 2.22×), ~$440/month. Upper bound if older eras do not compress: ~42 TB, ~$970/month |
@@ -721,8 +721,8 @@ smaller machines, 12 months on one node, and starting from a snapshot.
 
 ## Estimates still to be measured
 
-Compression on older eras and on month-size chunks; total archive size; export time of old months
-and of several ranges at once; import time and state size of old months; live
+Compression on older eras and on month-size chunks; total archive size; export time of several
+ranges at once on one node; import time and state size of old months; live
 nodes with `read_connections`, and a range node under load for hours or days; smaller machines for old ranges; several live
 nodes together over a real network; restoring from a snapshot; the traffic share of the Clio-only NFT
 methods; the request rate on older ranges; engineering effort for Stage 2;

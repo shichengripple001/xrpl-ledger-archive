@@ -119,8 +119,7 @@ measured). Each month was exported from a real full-history node in about 10 to 
 
 **Compression:** 2.22× on one recent 150,000-ledger chunk (zstd level 3). Not built into the tools yet.
 
-**Not proven**: anything at full-history scale. No genesis-to-tip run has ever been done, and
-no old months have been exported. Note that extrapolating archive size from tip density overestimates
+**Not proven**: anything at full-history scale. No genesis-to-tip run has ever been done. Note that extrapolating archive size from tip density overestimates
 badly — 1.4 MB/ledger x 107.3M ledgers predicts ~206 TB against a real ~32 TB, because early
 mainnet years were nearly empty.
 
