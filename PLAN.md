@@ -1037,7 +1037,7 @@ vs. range index) in Phase 1 alongside checkpoint spacing.
     | Peak memory | 85 GB | 86 GiB |
 
     **Six months into one store (2026-12-22/23): 25 h 49 min**, 4,079,999 ledgers (104,567,193 to
-    108,647,191), no errors. 6 TB+ gp3 at 16,000 IOPS, 128 GB machine. Result: `nudb.dat` 4.99 TB,
+    108,647,191), no errors. gp3 at 16,000 IOPS, 128 GB machine. Result: `nudb.dat` 4.99 TB,
     `nudb.key` 0.32 TB, `transaction.db` 0.99 TB. Not compared with another import of six months.
 
     | Month | Total | Key file | Row copy | Indexes | Peak memory |
