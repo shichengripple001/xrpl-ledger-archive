@@ -219,7 +219,7 @@ and time".
 
 | Item | Notes |
 |---|---|
-| **Export the whole history** | Six recent months are exported, one at a time, from real full-history nodes: 11 to 19 hours each for the first four (as reported; the logs were not checked), about 21 hours for the last two together, uploads included. If every month took that long, all of history would take about 70–125 days. Old months are much smaller: if time follows file size it is about 17–32 days (both **estimates**; no old month has been exported). Several ranges at once on one disk array is not measured. Needs a full-history node that is stopped during the export. |
+| **Export the whole history** | Six recent months are exported, one at a time, from real full-history nodes: 11 to 19 hours each for the first four (as reported; the logs were not checked), about 21 hours for the last two together, uploads included. Old months are much smaller, so all of history is about **17–32 days** one month at a time (**estimate**: ~40 TB at the 55–85 GB an hour of the recent months). Months are independent, so they can be exported in parallel: about 9–16 days on two full-history nodes, 4–8 on four (**estimate**). Several at once on one node should also help, but how much is not measured. Each node is stopped during its export. |
 | **Import all of history into range nodes** | Six recent months took **25 h 49 min** (measured) and make one range node database of 6.3 TB. All of history is about 7 such databases: about 8 days one after another on one machine, or 1 to 2 days on 7 machines at once (**estimate**, if older ranges of the same size take as long; none has been imported). The second copy of each range would be a disk copy, which has not been timed. Export and download time are extra. |
 | **Publisher** | A tool that writes `manifest.json` (ledger range, `chunk_hash`, size, URL), and torrents if we use them. Not built. |
 | **Hosting** | See "Distribution". Nothing is set up yet. |
@@ -260,7 +260,7 @@ full download is ~19 TB, about $1,700 at S3 list prices, and 100 of them about $
 | One recent 150k chunk | 207.8 GB measured; **93.6 GB compressed, measured** (zstd level 3, 2.22×) |
 | Download of the whole archive (~19 TB) | **estimate**, assuming a full link: 100 Mbps ~17.6 days, 1 Gbps ~42 h, 10 Gbps ~4.2 h, 25 Gbps ~1.7 h. At the ~42 TB upper bound, 2.2× longer |
 | Download of one recent month (~0.45 TB compressed) | **estimate**, assuming a full link: 100 Mbps ~10 h, 1 Gbps ~1 h, 10 Gbps ~6 min |
-| Export of the whole history | **About 17–32 days if time follows file size, 70–125 days if every month takes as long as the recent ones** (both **estimates**, from six recent months exported one at a time) |
+| Export of the whole history | **About 17–32 days one month at a time, 9–16 days on two full-history nodes, 4–8 on four** (**estimate**, if time follows file size as in the recent months; no old month has been exported) |
 | Import of recent months, with `--txdb` | **One month 1 h 51 min, three months 9 h 1 min, six months 25 h 49 min, measured.** Up to 86 GiB of RAM for three months, 103 GiB for six. Each added month takes longer (see "Limits") |
 | Import of the whole archive | **About 8 days on one machine, or 1 to 2 days on 7** (**estimate**: 7 ranges at the 25 h 49 min measured for six recent months). No old month has been imported |
 | S3 storage | ~19 TB (the 39–42 TB total divided by the measured 2.22×), ~$440/month. Upper bound if older eras do not compress: ~42 TB, ~$970/month |
@@ -624,7 +624,7 @@ s2 is Clio with full history. The new service takes over in steps, and each one 
 | Step | Status |
 |---|---|
 | 1. Prove the parts on recent months: tool, range node, live node, router | Mostly done. Left: `read_connections` on live nodes, and a test of several hours |
-| 2. Settle the file format, then export all of history | Not started, apart from six recent months. About 17–125 days (**estimate**, see "Size and time"). Needs a stopped full-history node |
+| 2. Settle the file format, then export all of history | Not started, apart from six recent months. About 17–32 days on one full-history node, 9–16 on two (**estimate**, see "Size and time"). Each node is stopped during its export |
 | 3. Load all ranges, two copies each, and set up the live nodes and routers | Not started. Import: about 8 days on one machine, or 1 to 2 days on 7 (**estimate**) |
 | 4. Provide the NFT-only methods (`nft_info`, `nft_history`, `nfts_by_issuer`) in a separate service | Not designed |
 | 5. Send copies of real s2 requests to the new service and compare answers and speed. Users notice nothing | Not started. A 20,000-request replay against a test setup has been done |
