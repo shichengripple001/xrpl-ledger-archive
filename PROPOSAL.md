@@ -349,8 +349,14 @@ started). Earlier, higher figures came from synthetic requests or repeated ones;
 
 ### Changes xrpld needs (range nodes only)
 
+**Built, and used in every range node test in this document**, including the 3- and 4-month load tests:
+stable xrpld 3.4.1 plus a 9-line change that adds `--archive`. Source: branch
+[`archive-flag-3.4.1`](https://github.com/shichengripple001/rippled/tree/archive-flag-3.4.1), described
+in its [`ARCHIVE_MODE.md`](https://github.com/shichengripple001/rippled/blob/archive-flag-3.4.1/ARCHIVE_MODE.md).
+Live nodes run the official release, unchanged.
+
 Tested on a real chunk (see "PoC results"): stock xrpld already serves an imported range when it is
-started with peers off and the range forced present. What it still needs:
+started with peers off and the range forced present. What was missing, and what is left:
 
 1. **A proper flag, `--archive`.** The peers-off start (`--standalone`) gives xrpld's job queue
    exactly one worker thread (`Application.cpp`, unless `forceMultiThread` is set, and only unit
@@ -372,8 +378,10 @@ reading each one in full.) Whether this goes upstream or is carried as a patch i
 
 ### The router
 
-Built and tested (repository `xrpl-router`; its `README.md` describes the behaviour, `TESTPLAN.md`
-the tests and results). It is a full replacement for a public endpoint: history, and everything a live
+Built and tested. Source: [`xrpl-router`](https://github.com/shichengripple001/xrpl-router); its
+[`README.md`](https://github.com/shichengripple001/xrpl-router/blob/main/README.md) describes the
+behaviour, [`TESTPLAN.md`](https://github.com/shichengripple001/xrpl-router/blob/main/TESTPLAN.md) and
+[`RESULTS.md`](https://github.com/shichengripple001/xrpl-router/blob/main/RESULTS.md) the tests. It is a full replacement for a public endpoint: history, and everything a live
 node serves.
 
 - **Walks across nodes:** `account_tx`. Newest to oldest (or the reverse), across the live nodes and
@@ -393,6 +401,21 @@ node serves.
   over its load limit, an administrator method (refused). xrpld applies its own per-client limits,
   because the router forwards the client's address.
 - **What each group holds is not configured:** the router reads every node's `complete_ledgers`.
+
+**Load tests through the router** (December 2026):
+
+| Test | Result |
+|---|---|
+| Router against the same node asked directly, 32 clients | 2,733 requests/s through the router, 2,755 direct |
+| 20,000 real Clio requests replayed at ~2,000 requests/s, one live node | Median 1 ms, p99 450 ms, 0.04% refused |
+| The same at ~3,950 requests/s | Median 85 ms, 0.5% refused. The router made no errors of its own |
+| 3,000 WebSocket connections, 1,000 subscribed | All received the ledger stream |
+| 10 minutes of mixed load | No errors |
+
+The replay repeated its requests, so caching probably helped: use it to judge the router, not to
+count live nodes. The 3- and 4-month range node load tests, and the live node test above, went
+straight to the node, to measure the node alone. **Still to do:** load through the router with a
+range node holding several months.
 
 ### Write path
 
@@ -417,8 +440,8 @@ node serves.
 
 | Step | Status |
 |---|---|
-| xrpld change needed for range nodes | **Done:** `--archive`, 9 lines on 3.4.1 |
-| Router | **Done**, tested end to end with live and range nodes |
+| xrpld change needed for range nodes | **Done:** `--archive`, 9 lines on 3.4.1; used in every range node test |
+| Router | **Done**, tested end to end with live and range nodes, and under load with real Clio requests |
 | Range node with 3 months | **Done:** 90 of 90 own checks; 240 of 240 answers identical to a real full-history node |
 | Range node with 4 months | **Done:** 119 of 119 own checks; load test below |
 | Live node under real Clio requests | **Done**, see above |
@@ -426,7 +449,7 @@ node serves.
 | Start a node from a disk snapshot | Not done |
 | Several live nodes together, over a real network | Not done |
 
-**Range node load test** (Clio's method mix, 64 clients, 120 s, cache emptied first, EBS gp3 at 16,000
+**Range node load test** (xrpld 3.4.1 with `--archive`, asked directly, Clio's method mix, 64 clients, 120 s, cache emptied first, EBS gp3 at 16,000
 IOPS, 16 vCPU, 128 GB):
 
 | Database | Workers | Requests/s | Median | p95 |
@@ -562,7 +585,7 @@ router's `RESULTS.md` and `TESTPLAN.md`.
 | Live node, real Clio requests, 32 workers | 1,000 requests/s, none refused, median 1 ms | ~2,600 for all live nodes together |
 | Range node, 4 months, 32 workers | 217 requests/s, median 177 ms | ~73 for all ranges together |
 | Range node start, 4 months | 36–38 min | |
-| Router | Adds about 1 ms; 3,000 WebSocket connections held | |
+| Router, real Clio requests, one live node | ~2,000 requests/s, median 1 ms, 0.04% refused; adds about 1 ms; 3,000 WebSocket connections held | |
 
 **Being tested now: 6 months on one range node.** Start-up, the same checks and load test as for 4
 months, then 30 minutes of load spread over all 6 months.
