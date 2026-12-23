@@ -495,8 +495,7 @@ the import and has not been tested.
 database for three networks, so **the saving is not proven yet**.
 
 Machine, disk and S3 list prices were checked against AWS's price list on 2026-12-23 (us-west-2). Ours
-assume discounted rather than list prices for EC2 and EBS; at list prices it would be about twice as
-much.
+assume discounted rather than list prices for EC2 and EBS, so they are higher without a discount.
 
 | Ours, per year (**estimate**, low end) | |
 |---|---|
