@@ -296,7 +296,8 @@ EC2 nodes across two regions). Full detail and the three real bugs found is in `
   so wider chunks win on size — but under the old
   v2 layout a single 20k chunk OOM-killed the exporter at 121.6 GB RSS, which is what forced the
   streaming writer and format v3 (18.3 GB peak for the same output). See `STATUS.md`.
-- **Part 4 (compression) — still not run.** Remains open, tracked in `PLAN.md`.
+- **Part 4 (compression) — not run here; measured later:** 2.22× on a recent 150,000-ledger chunk (zstd
+  level 3). See `PROPOSAL.md`.
 - **Bonus finding not in the original plan**: real xrpld `--import` (genuine incremental NuDB
   insert) was tried for merging into an already-populated store and measured directly to be
   impractically slow (would have taken hours to days for ~281K objects) compared to a fresh bulk

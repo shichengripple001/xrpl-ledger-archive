@@ -438,8 +438,9 @@ from xrpld source; exercised and confirmed against a real xrpld 2026-09-28):**
 
 ### Phase 2: Full history export
 
-**The `< 48 hours` target below is not yet validated, though the two blocking architectural
-changes are now implemented.** `xrla-export` used to re-walk the full account-state trie from
+**The `< 48 hours` target below looks out of reach for one export process:** recent months took about 11 to
+19 hours each (December 2026; see `PROPOSAL.md`, "Size and time"). It is not validated, though the two blocking
+architectural changes are now implemented. `xrla-export` used to re-walk the full account-state trie from
 scratch (`NuDBReader::collect_reachable`) for every chunk's checkpoint. Against a real
 full-history node's total workload (~55–111 billion node touches across history — see
 "Full-history server evidence" above) that was years, not hours, even before accounting for
@@ -868,8 +869,8 @@ vs. range index) in Phase 1 alongside checkpoint spacing.
       which hid the `transaction.db` index build that took hours on the first one-month import
       (2026-12-17; fixed by staging the tables, see `txdb.rs`). Record each end step's time.
 
-16. **Importer: resume a stopped run instead of starting over.** Do right after the export 1
-    import finishes (agreed 2026-12-17). Today a run keeps its NuDB key index and `ledger.db` rows
+16. **Importer: resume a stopped run instead of starting over.** Agreed 2026-12-17. A stopped `--append` run
+    can be started again and only loses its own month (item 17); resuming inside a month is not done. Today a run keeps its NuDB key index and `ledger.db` rows
     only in memory until the very end, so stopping it at any point (crash, OOM, a fix that needs a
     new build) loses all of it — on 2026-12-17 that cost a full 5.5-hour month of replay, and on
     2026-12-20 a failed month 2 append lost 11 h 58 min (item 17). Save
@@ -878,8 +879,8 @@ vs. range index) in Phase 1 alongside checkpoint spacing.
     point. The resumed run's output must be byte-identical to an uninterrupted run (same golden
     test as item 15, plus a stop-and-resume case).
 
-17. **Importer: `--append`, add a chunk to a store that already exists.** Built 2026-12-19; months
-    1-3 appended into one store by 2026-12-21, month 4 next. Results and lessons at the end of
+17. **Importer: `--append`, add a chunk to a store that already exists.** Built 2026-12-19; six
+    months are in one store since 2026-12-23. Results and lessons at the end of
     this item.
     Why: one run keeps an index of every node it writes in memory (a month peaks at 68-89 GB on a
     123 GB machine), so four months cannot go in one run. The four monthly runs of 2026-12-17/18

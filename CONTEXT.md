@@ -1,5 +1,9 @@
 # CONTEXT — who this is for, and what it is actually competing with
 
+> **Partly replaced (2026-12-23).** We are now building a query service on xrpld nodes, which
+> recommendation 1 below advises against: see [PROPOSAL.md](PROPOSAL.md). The import now stops on a
+> transaction or field type it does not know, instead of skipping it: see [README.md](README.md).
+
 Written 2026-09-28. Companion to `PLAN.md` (design and rationale),
 `STATUS.md` (proven vs. reasoned), `E2E_TEST_PLAN.md` (the current test).
 

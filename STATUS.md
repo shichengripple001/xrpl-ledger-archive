@@ -1,6 +1,7 @@
 # XRLA — Status: what is proven, what is not
 
-Last updated 2026-09-29.
+Last updated 2026-10-01. **Newer results are in [PROPOSAL.md](PROPOSAL.md)** (six monthly exports, the
+six-month import, range nodes, router, compression); where they differ from this file, the proposal is right.
 
 Companion to `PLAN.md` (which holds the full design rationale and the ordered TODO list). This
 file answers one question: **which claims about this project are backed by observed behavior on

@@ -4,11 +4,11 @@ Canonical, content-addressed chunked archive format for XRPL full ledger history
 
 Getting full history today means ~43 TB and months of P2P backfill, all-or-nothing (measured
 2026-09-29 on a real full-history node: 32 TB NuDB + 11 TB `transaction.db` + 296 GB
-`ledger.db`; a fresh node backfills real mainnet history at ~12 ledgers/min). This project
+`ledger.db`; xrpld fetched recent history from its peers at about 1.7 ledgers a second). This project
 encodes history as deterministic, hash-verified chunks that anyone can download in parallel from
 any source — and that double as the storage backend for a query layer.
 
-See [CONTEXT.md](CONTEXT.md) for who this is for and what it competes with,
+See [PROPOSAL.md](PROPOSAL.md) for the current results and plan, [CONTEXT.md](CONTEXT.md) for who this is for and what it competes with,
 [PLAN.md](PLAN.md) for the design, [STATUS.md](STATUS.md) for what is actually proven vs. still
 reasoning,
 [E2E_TEST_PLAN.md](E2E_TEST_PLAN.md) for the end-to-end cold-start test and its results,
@@ -27,9 +27,9 @@ reasoning,
 - **Range-addressed + stream-separable.** Download only the ledger range you need; fetch only the
   streams you need (transactions without the heavy state checkpoint).
 
-> The chunk store can also back a query layer (local tool or a hosted, Cassandra-free Clio
-> alternative). That's a design direction, not part of this repo's scope yet — see
-> [CONTEXT.md](CONTEXT.md) ("Correcting the record on Clio" and "Cost: no ScyllaDB/Cassandra tier").
+> A query service built on the archive (xrpld nodes loaded from chunks, behind
+> [`xrpl-router`](https://github.com/shichengripple001/xrpl-router)) is tested but not in production:
+> see [PROPOSAL.md](PROPOSAL.md).
 
 ## Build & run
 
@@ -112,11 +112,15 @@ deleted from *every* peer first, so no peer could have supplied it. The export p
 cryptographically: every transaction ID, account-state root, and chained `LedgerHash` is
 independently recomputed and checked against on-chain values.
 
-**Measured at the live mainnet tip** (2026-09-29): 44 ledgers/sec; 20,000 ledgers export to a
-single 41.35 GB chunk in 7m35s at 18.3 GB peak RSS.
+**Six recent months (2026-12-23):** 4,079,999 ledgers imported into one xrpld database in 25 h 49 min
+(44 ledgers a second), about 26 times faster than xrpld's own sync (**estimate**, at the 1.7 a second we
+measured). Each month was exported from a real full-history node in about 10 to 19 hours, and is
+0.75–1.23 TB. An xrpld range node served all six months correctly.
+
+**Compression:** 2.22× on one recent 150,000-ledger chunk (zstd level 3). Not built into the tools yet.
 
 **Not proven**: anything at full-history scale. No genesis-to-tip run has ever been done, and
-compression is unmeasured. Note that extrapolating archive size from tip density overestimates
+no old months have been exported. Note that extrapolating archive size from tip density overestimates
 badly — 1.4 MB/ledger x 107.3M ledgers predicts ~206 TB against a real ~32 TB, because early
 mainnet years were nearly empty.
 

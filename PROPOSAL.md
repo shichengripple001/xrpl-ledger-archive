@@ -15,7 +15,7 @@ a query service built on them that can replace s2 (Clio) without ScyllaDB.
 | | Where it stands (2026-12-23) |
 |---|---|
 | **The tool** | Works on recent ledgers: export, verify without a node, look up accounts and transactions, load into xrpld |
-| **Loading xrpld** | Three months in 9 hours, against about 14 days from peers (**estimate**). Six months in 26 hours |
+| **Loading xrpld** | Six months in 26 hours, against about 28 days with xrpld's own sync (**estimate**): about 26 times faster, or 23 times with the download counted |
 | **The query service** | The parts work together in tests: router, live nodes, range nodes. One range node has served 6 months correctly. With a change to xrpld's database access, one node answered 371 real requests a second with no failures; we estimate that about 100 a second land on it, and we expect it to be the busiest range. Still to do: the same change on live nodes |
 | **Cost** | **Estimated, not a quote:** about $100,000–150,000 a year for mainnet. Clio is estimated at $257,000–310,000, but its database cost covers three networks, so the saving is not proven yet. See "Cost" |
 | **Not done** | Exporting all of history, publishing the files, the NFT-only methods, production |
@@ -101,7 +101,7 @@ three ways:
 
 **3. A query layer built on top** (parts built and tested, not in production; see Stage 2)
 - Serve `account_tx` and `tx` for all history at roughly Clio's latency (observed 7-day mean:
-  `account_tx` 21 ms, `tx` 3 ms) at ~165 req/s with headroom.
+  `account_tx` 21 ms, `tx` 3 ms) at the ~200 req/s Clio serves for the two (30-day mean), with headroom.
 - Serve current state and the newest ledgers at Clio's volume.
 - Serve the newest ledgers too. A chunk is only published after its month has closed, so the
   latest ledgers are in no chunk yet; the service has to pick them up from a running xrpld.
@@ -127,7 +127,7 @@ range produce the same bytes, and anyone can verify a chunk without trusting whe
 
 **Scope.** Everything below was run on recent ledgers. The detailed checks used one chunk of 150,000
 ledgers (107,147,192 to 107,297,191) and smaller chunks (5,000 to 22,701 ledgers) where named; the
-import was then run on whole months. Nothing has been run on the full history or on older eras. The whole-archive numbers are estimates, in "Size
+export and import were then run on six whole months. Nothing has been run on the full history or on older eras. The whole-archive numbers are estimates, in "Size
 and time".
 
 **Making and loading the chunk**
@@ -154,9 +154,18 @@ and time".
   to 103 GiB of memory on a 128 GB machine. The result takes 6.3 TB. Every ledger's hash was checked
   on the way in. Each month takes longer than the one before; the last one took 8 h 30 min, including
   1 h 7 min to build two of the indexes for all six months.
-- **Against xrpld's own sync:** for three months, download plus import takes about 10.5
-  hours. Filling them from peers would take about 14 days at the 1.7 ledgers a second we measured
-  (**estimate**).
+- **Against xrpld's own sync: about 23 times faster for six months, download included.** The import ran
+  at 44 ledgers a second (measured). xrpld fetched history from its peers at 1.7 a second (measured on
+  71,000 ledgers; other runs gave 1.5 to 2.3).
+
+  | | Ours: import | Ours: download and import | xrpld's own sync (**estimate**) | Ours is faster by |
+  |---|---|---|---|---|
+  | 3 months | 9 h 1 min | ~10.5 h | ~14 days | ~32 times |
+  | 6 months | 25 h 49 min | ~28.5 h | ~28 days | ~23 times |
+
+  At xrpld's fastest measured rate it is still about 17 times for six months. The six-month download
+  is calculated from the speed of the earlier ones. The export is not counted: it is done once and
+  every new node reuses it.
 
 **A node seeded from the chunk**
 - **It serves correct ledgers.** A node reseeded this way caught up to the network and served
@@ -177,8 +186,8 @@ and time".
   verified on its own, including the checkpoints of the second and third).
 - Running it found a bug in the order that a ledger's deletions and additions were applied, in both
   the importer and the exporter. It is fixed, with a test.
-- Not yet checked: that one chunk's last ledger links to the next chunk's first, and that the final
-  ledger hash matches the live network.
+- Not checked by `--verify-only`: that one chunk's last ledger links to the next chunk's first (the
+  import checks this when it adds a month), and that the final ledger hash matches the live network.
 
 **Querying the chunk with the tool (no node)**
 - **Index:** reading a 207.8 GB chunk for every question would be far too slow, so the tool first
@@ -210,7 +219,8 @@ and time".
 
 | Item | Notes |
 |---|---|
-| **Export the whole history** | The long pole. On the real full-history node the export ran at ~11 ledgers/s after a 12-minute starting walk (measured on 22,701 ledgers). At that rate 107M ledgers is ~110 days in one process (**estimate**). Early history is sparser and should be faster; separate ranges can run in parallel, each paying its own walk, but how much that helps on one disk array is not measured. Needs a stopped full-history node as the source. |
+| **Export the whole history** | Six recent months are exported, one at a time, from real full-history nodes: 11 to 19 hours each for the first four (as reported; the logs were not checked), about 21 hours for the last two together, uploads included. If every month took that long, all of history would take about 70–125 days. Old months are much smaller: if time follows file size it is about 17–32 days (both **estimates**; no old month has been exported). Several ranges at once on one disk array is not measured. Needs a full-history node that is stopped during the export. |
+| **Import all of history into range nodes** | Six recent months took **25 h 49 min** (measured) and make one range node database of 6.3 TB. All of history is about 7 such databases: about 8 days one after another on one machine, or 1 to 2 days on 7 machines at once (**estimate**, if older ranges of the same size take as long; none has been imported). The second copy of each range would be a disk copy, which has not been timed. Export and download time are extra. |
 | **Publisher** | A tool that writes `manifest.json` (ledger range, `chunk_hash`, size, URL), and torrents if we use them. Not built. |
 | **Hosting** | See "Distribution". Nothing is set up yet. |
 | **Decide the file format before publishing** | The layout of a chunk file (`spec/chunk-format.md`) is still a draft. Once chunks are published, changing it means exporting all of history again. The likeliest change is storing transactions in their own file, which is decision 1 below. |
@@ -238,7 +248,7 @@ full download is ~19 TB, about $1,700 at S3 list prices, and 100 of them about $
 - **Trust:** a downloader checks each file's hash against the published list, and the import works out
   every ledger hash again. Comparing the newest ledger hash with the live network ties the chain to
   the real one.
-- CloudFront prices were read from AWS on 2026-12-23. S3 prices are from memory (**verify**).
+- CloudFront, S3 storage and traffic prices were read from AWS on 2026-12-23.
 
 ### Size and time (all estimates until the full export exists)
 
@@ -250,10 +260,10 @@ full download is ~19 TB, about $1,700 at S3 list prices, and 100 of them about $
 | One recent 150k chunk | 207.8 GB measured; **93.6 GB compressed, measured** (zstd level 3, 2.22×) |
 | Download of the whole archive (~19 TB) | **estimate**, assuming a full link: 100 Mbps ~17.6 days, 1 Gbps ~42 h, 10 Gbps ~4.2 h, 25 Gbps ~1.7 h. At the ~42 TB upper bound, 2.2× longer |
 | Download of one recent month (~0.45 TB compressed) | **estimate**, assuming a full link: 100 Mbps ~10 h, 1 Gbps ~1 h, 10 Gbps ~6 min |
-| Export of the whole history | **~110 days in one process** (**estimate**, from ~11 ledgers/s measured on the real full-history node); less with parallel ranges and sparser early history, not measured |
+| Export of the whole history | **About 17–32 days if time follows file size, 70–125 days if every month takes as long as the recent ones** (both **estimates**, from six recent months exported one at a time) |
 | Import of recent months, with `--txdb` | **One month 1 h 51 min, three months 9 h 1 min, six months 25 h 49 min, measured.** Up to 86 GiB of RAM for three months, 103 GiB for six. Each added month takes longer (see "Limits") |
-| Import of the whole archive | **Not measured.** Older months are smaller and should be faster, but none has been imported. It would be loaded as separate ranges, which can run at the same time on different machines |
-| S3 storage | ~19 TB (the 39–42 TB total divided by the measured 2.22×), ~$440/month. Upper bound if older eras do not compress: ~42 TB, ~$970/month. (**verify** pricing) |
+| Import of the whole archive | **About 8 days on one machine, or 1 to 2 days on 7** (**estimate**: 7 ranges at the 25 h 49 min measured for six recent months). No old month has been imported |
+| S3 storage | ~19 TB (the 39–42 TB total divided by the measured 2.22×), ~$440/month. Upper bound if older eras do not compress: ~42 TB, ~$970/month |
 
 Months are added to one database one after another (`--append`), oldest first. Joins between months
 were checked on a running node: hashes, parent hashes and `account_tx` across each join.
@@ -270,9 +280,11 @@ were checked on a running node: hashes, parent hashes and `account_tx` across ea
 - **Import memory grows too:** 61 GiB for the first month and 103 GiB for the sixth, on a 128 GB
   machine (measured). Twelve months in one database would need a 256 GB machine (**estimate**).
 - **Export needs the source node stopped** while its database files are read, and on a real
-  full-history node it is about 5 times slower than on the test node (cold reads from a 35 TB store).
-- **Chunks are not yet checked against each other.** Each chunk is verified on its own. A chunk
-  does not store its first ledger's parent hash, so nothing confirms that consecutive chunks join.
+  full-history node it is about 3 to 5 times slower than on the test node (10 to 18 ledgers a second over
+  whole months, against 53).
+- **`--verify-only` does not check chunks against each other.** The import does, when it adds a month to
+  an existing database. A chunk does not store its first ledger's parent hash, so without an import
+  nothing confirms that consecutive chunks join.
   Adding the parent hash to the chunk header, before anything is published, would allow it.
 
 ## Stage 2 — Query layer PoC
@@ -323,8 +335,8 @@ not hold):
 
 **Use `[workers] 32`, and plan 1,000 requests/s per live node.** The 6-worker run used different
 requests from the same recording. What limits a node is one SQLite connection shared by every
-`account_tx` and `tx` lookup; a small pool of connections could raise it (`PLAN.md` item 19, not
-started). Earlier, higher figures came from synthetic requests or repeated ones; they are in
+`account_tx` and `tx` lookup. The `read_connections` change removes that limit on a range node; it is
+**not tested on a live node** (`PLAN.md` item 19). Earlier, higher figures came from synthetic requests or repeated ones; they are in
 `PLAN.md`.
 
 ### Design
@@ -358,7 +370,7 @@ Two changes to stable xrpld 3.4.1: `--archive` (9 lines) and `read_connections` 
 2026-12-23, on the branch
 [`archive-read-connections-3.4.1`](https://github.com/shichengripple001/rippled/tree/archive-read-connections-3.4.1), which has both changes).
 
-**`--archive` was used in every range node test in this document**, including the 3- and 4-month load tests. Source: branch
+**`--archive` was used in every range node test in this document**, including the 3-, 4- and 6-month load tests. Source: branch
 [`archive-flag-3.4.1`](https://github.com/shichengripple001/rippled/tree/archive-flag-3.4.1), described
 in its [`ARCHIVE_MODE.md`](https://github.com/shichengripple001/rippled/blob/archive-flag-3.4.1/ARCHIVE_MODE.md).
 Live nodes run the official release, unchanged; they may need `read_connections` too (see point 2).
@@ -368,9 +380,9 @@ started with peers off and the range forced present. What was missing, and what 
 
 1. **A proper flag, `--archive`.** The peers-off start (`--standalone`) gives xrpld's job queue
    exactly one worker thread (`Application.cpp`, unless `forceMultiThread` is set, and only unit
-   tests can set it; there is no config option). One thread held the node to ~6,500 requests/s with
-   2 of 16 cores busy. A 9-line patch to `Main.cpp` adds `--archive` (no peers, multi-threaded RPC).
-   With it the same node served 11,200 requests/s on the Clio-weighted mix.
+   tests can set it; there is no config option). A 9-line patch to `Main.cpp` adds `--archive` (no peers,
+   multi-threaded RPC). On a small database (22,700 ledgers, all in memory) it raised the node from ~6,500 to
+   11,200 requests/s. That only compares the two: a range node with months of data is limited by its disk.
 2. **Several database connections for `account_tx` and `tx`, `read_connections`.** Stock xrpld sends all
    of these lookups through one locked connection to `transaction.db`, one at a time. On a range node
    that file is about 1 TB, so each lookup waits for the disk while the others queue. The change adds a
@@ -444,7 +456,7 @@ live node; the two were not counted apart.
 - **Why not faster P2P:** filling history from peers ran at 1.5–2.3 ledgers a second (measured; our
   node's disk and CPU were idle), about 1.5–2 years for full history (**estimate**). For 3 months
   of recent history, download plus import takes about 10.5 hours against about 14 days from peers,
-  about 30 times faster (**estimate** from measured parts; see `PLAN.md` item 17).
+  about 32 times faster; for 6 months, about 23 times (**estimates** from measured parts; see "What already works").
 
 ### Gaps
 
@@ -612,8 +624,8 @@ s2 is Clio with full history. The new service takes over in steps, and each one 
 | Step | Status |
 |---|---|
 | 1. Prove the parts on recent months: tool, range node, live node, router | Mostly done. Left: `read_connections` on live nodes, and a test of several hours |
-| 2. Settle the file format, then export all of history | Not started. ~110 days in one process (**estimate**), less with ranges in parallel. Needs a stopped full-history node |
-| 3. Load all ranges, two copies each, and set up the live nodes and routers | Not started |
+| 2. Settle the file format, then export all of history | Not started, apart from six recent months. About 17–125 days (**estimate**, see "Size and time"). Needs a stopped full-history node |
+| 3. Load all ranges, two copies each, and set up the live nodes and routers | Not started. Import: about 8 days on one machine, or 1 to 2 days on 7 (**estimate**) |
 | 4. Provide the NFT-only methods (`nft_info`, `nft_history`, `nfts_by_issuer`) in a separate service | Not designed |
 | 5. Send copies of real s2 requests to the new service and compare answers and speed. Users notice nothing | Not started. A 20,000-request replay against a test setup has been done |
 | 6. Move a small share of users, then more, then everyone | Not started. s2 stays up, so traffic can go back at once |
@@ -622,7 +634,7 @@ s2 is Clio with full history. The new service takes over in steps, and each one 
 - **Known difference:** a client that is part-way through paging `account_tx` when it is moved gets a
   page that starts one row off, because Clio and xrpld write the paging marker differently. New
   requests are not affected. The router would have to translate it.
-- **No dates yet:** step 2 is the longest measured one. Steps 3 to 7 have not been timed, and who does
+- **No dates yet:** steps 2 and 3 are estimates from recent months. Steps 4 to 7 have not been timed, and who does
   the work is not decided.
 
 ### Not covered at first
@@ -637,8 +649,8 @@ s2 is Clio with full history. The new service takes over in steps, and each one 
 - **Expensive methods alone on a range node.** The load test above used production's method mix
   (`book_offers` ~10%). Not yet run on their own on a large range: `book_offers` (~490 disk reads
   each; 7.5 requests/s alone on a 46 GB database at 3,000 IOPS), `account_objects` and `ledger_data` on
-  very large accounts. The per-range demand estimate has no method breakdown either (Clio's age
-  histogram has no method label), so the method mix of old-ledger traffic is not known.
+  very large accounts. They are rare on the newest range: about 2 of the
+  ~100 requests a second are anything other than `account_tx`, `tx` and `ledger`.
 
 ### How we check it gives the right answers
 
@@ -709,9 +721,9 @@ smaller machines, 12 months on one node, and starting from a snapshot.
 
 ## Estimates still to be measured
 
-Compression on older eras and on month-size chunks; total archive size; full-history export time on a
-real full-history node, with parallel ranges; import time and state size of old months; live
+Compression on older eras and on month-size chunks; total archive size; export time of old months
+and of several ranges at once; import time and state size of old months; live
 nodes with `read_connections`, and a range node under load for hours or days; smaller machines for old ranges; several live
 nodes together over a real network; restoring from a snapshot; the traffic share of the Clio-only NFT
-methods; which methods the old-ledger requests use; engineering effort for Stage 2;
+methods; the request rate on older ranges; engineering effort for Stage 2;
 **mainnet-only ScyllaDB cost** (the $232k/year covers three networks).
