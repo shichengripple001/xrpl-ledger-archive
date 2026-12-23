@@ -1118,7 +1118,7 @@ vs. range index) in Phase 1 alongside checkpoint spacing.
       reads are the fairer comparison.
     - **The change:** `read_connections=N` in `[sqlite]`, 1 to 256, default 1 (stock behaviour), WAL mode only.
       `account_tx` and `tx` take a free read-only connection; everything else keeps the shared one. On branch
-      `archive-read-connections-3.4.1`, **not committed or published yet**.
+      [`archive-read-connections-3.4.1`](https://github.com/shichengripple001/rippled/tree/archive-read-connections-3.4.1) (commit `86d5043dc`), in our fork, not proposed to XRPLF.
     - **Checks:** 2,000 recorded requests gave the same answers as the unpatched node on a copy of the same
       database; 6 unit test suites, 14,359 checks, no failures (only the new suite uses more than 1 connection).
     - **The failures at 272/s and 506/s came from the one live node** (stock, one connection): 11,791 failed

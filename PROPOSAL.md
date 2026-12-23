@@ -355,7 +355,8 @@ started). Earlier, higher figures came from synthetic requests or repeated ones;
 ### Changes xrpld needs
 
 Two changes to stable xrpld 3.4.1: `--archive` (9 lines) and `read_connections` (about 150 lines, new on
-2026-12-23, **not published yet**).
+2026-12-23, on the branch
+[`archive-read-connections-3.4.1`](https://github.com/shichengripple001/rippled/tree/archive-read-connections-3.4.1), which has both changes).
 
 **`--archive` was used in every range node test in this document**, including the 3- and 4-month load tests. Source: branch
 [`archive-flag-3.4.1`](https://github.com/shichengripple001/rippled/tree/archive-flag-3.4.1), described
