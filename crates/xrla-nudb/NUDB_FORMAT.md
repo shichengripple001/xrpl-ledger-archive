@@ -197,6 +197,13 @@ bucket points **directly at the bucket body** (it already skips the 8-byte `[zer
 header — that header exists only so a dat-recovery scan can identify and skip spill records).
 Read the body in place as a normal bucket (count + spill + entries) and follow the chain.
 
+**A spill record's body must be a whole bucket** (`8 + 227 × 18 = 4,094` bytes for a 4,096-byte
+block, zero-filled after its entries). NuDB reads that many bytes at a spill pointer whatever
+the entry count (`bucket_t::read(File&, noff_t, error_code&)` in `nudb/detail/bucket.hpp`), and
+its own spill records are always full buckets. Our writer used to write only the entries; a
+record that short at the end of the `.dat` made xrpld read past the end of the file and stop
+with `short read [nudb:3]` (found 2026-12-19 on two one-month stores; fixed in `writer.rs`).
+
 Note: spilled entries are typically *superseded* nodes (older versions GC'd by online_delete),
 so a walk of the current state tree usually finds every node in primary buckets — but the
 spill chain must still be followed for correctness.
@@ -219,3 +226,23 @@ offset 4485: val_size=513 codec=0x03
 ```
 
 Consistent chain of 379 records spanning offsets 92–~200KB, confirming FIELD_SIZE=6 is correct.
+
+## What `xrla-nudb`'s writer produces (output contract)
+
+`NuDbSink` (crates/xrla-nudb/src/writer.rs) must always produce the same store for the same
+sequence of `write_node` calls, and the layout xrpld would expect:
+
+- **Each key is stored exactly once, at its first write.** Records in the `.dat` file appear in
+  first-write order; a key written again later adds nothing. The finished `.dat` and `.key` are
+  byte-for-byte what a writer that skipped every repeated key would have produced, whether the
+  caller filtered repeats itself or not.
+- **Bucket table sized from the unique key count** at a load factor of 0.5; within a bucket,
+  entries are sorted by `nhash`, ties in write order; overflow spill records are appended after
+  the last data record, in bucket order.
+- A repeated key is never written. The check is exact: the writer's in-memory index finds
+  candidates by `nhash`, and a candidate's full 32-byte key is read back from its `.dat` record
+  before the write is skipped.
+
+Tested by `repeats_give_the_same_files_as_never_writing_them` (writer.rs) and, on real data, by
+importing the same chunk with the previous and current importer builds and comparing `nudb.dat`
+and `nudb.key` byte for byte.
