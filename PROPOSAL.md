@@ -15,7 +15,7 @@ a query service built on them that can replace s2 (Clio) without ScyllaDB.
 | | Where it stands (2026-12-23) |
 |---|---|
 | **The tool** | Works on recent ledgers: export, verify without a node, look up accounts and transactions, load into xrpld |
-| **Loading xrpld** | Three months in 9 hours, against about 14 days from peers (**estimate**) |
+| **Loading xrpld** | Three months in 9 hours, against about 14 days from peers (**estimate**). Six months in 26 hours |
 | **The query service** | The parts work together in tests: router, live nodes, range nodes. One range node has served 4 months; 6 months is being tested |
 | **Cost** | **Estimated, not a quote:** about $100,000–150,000 a year for mainnet. Clio is estimated at $257,000–310,000, but its database cost covers three networks, so the saving is not proven yet. See "Cost" |
 | **Not done** | Exporting all of history, publishing the files, the NFT-only methods, production |
@@ -150,7 +150,11 @@ and time".
   matches, and so do all 453.6 million account rows. The number of transactions matches too
   (241.4 million); their stored bytes were not compared again. The key file was not compared,
   because the older one covered four months.
-- **Against xrpld's own sync:** for the same three months, download plus import takes about 10.5
+- **Import, six months into one database (2026-12-23):** 4,079,999 ledgers in **25 h 49 min**, with up
+  to 103 GiB of memory on a 128 GB machine. The result takes 6.3 TB. Every ledger's hash was checked
+  on the way in. Each month takes longer than the one before; the last one took 8 h 30 min, including
+  1 h 7 min to build two of the indexes for all six months.
+- **Against xrpld's own sync:** for three months, download plus import takes about 10.5
   hours. Filling them from peers would take about 14 days at the 1.7 ledgers a second we measured
   (**estimate**).
 
@@ -247,7 +251,7 @@ full download is ~19 TB, about $1,700 at S3 list prices, and 100 of them about $
 | Download of the whole archive (~19 TB) | **estimate**, assuming a full link: 100 Mbps ~17.6 days, 1 Gbps ~42 h, 10 Gbps ~4.2 h, 25 Gbps ~1.7 h. At the ~42 TB upper bound, 2.2× longer |
 | Download of one recent month (~0.45 TB compressed) | **estimate**, assuming a full link: 100 Mbps ~10 h, 1 Gbps ~1 h, 10 Gbps ~6 min |
 | Export of the whole history | **~110 days in one process** (**estimate**, from ~11 ledgers/s measured on the real full-history node); less with parallel ranges and sparser early history, not measured |
-| Import of recent months, with `--txdb` | **First month 1 h 51 min, three months 9 h 1 min, measured.** Up to 86 GiB of RAM for three months. Each added month takes longer (see "Limits") |
+| Import of recent months, with `--txdb` | **One month 1 h 51 min, three months 9 h 1 min, six months 25 h 49 min, measured.** Up to 86 GiB of RAM for three months, 103 GiB for six. Each added month takes longer (see "Limits") |
 | Import of the whole archive | **Not measured.** Older months are smaller and should be faster, but none has been imported. It would be loaded as separate ranges, which can run at the same time on different machines |
 | S3 storage | ~19 TB (the 39–42 TB total divided by the measured 2.22×), ~$440/month. Upper bound if older eras do not compress: ~42 TB, ~$970/month. (**verify** pricing) |
 
@@ -262,8 +266,8 @@ were checked on a running node: hashes, parent hashes and `account_tx` across ea
   the tip shorten the wait.
 - **Each added month imports more slowly.** The database keeps one index of all transaction hashes.
   They are random, so new rows land all over an index that grows every month. Copying the rows took
-  9 minutes for the first month of a 6-month import and 76 minutes for the fifth (measured).
-- **Import memory grows too:** 61 GB for the first month and about 103 GB for the sixth, on a 128 GB
+  9 minutes for the first month of a 6-month import and 2 h 15 min for the sixth (measured).
+- **Import memory grows too:** 61 GiB for the first month and 103 GiB for the sixth, on a 128 GB
   machine (measured). Twelve months in one database would need a 256 GB machine (**estimate**).
 - **Export needs the source node stopped** while its database files are read, and on a real
   full-history node it is about 5 times slower than on the test node (cold reads from a 35 TB store).
@@ -445,7 +449,7 @@ range node holding several months.
 | Range node with 3 months | **Done:** 90 of 90 own checks; 240 of 240 answers identical to a real full-history node |
 | Range node with 4 months | **Done:** 119 of 119 own checks; load test below |
 | Live node under real Clio requests | **Done**, see above |
-| **Range node with 6 months** | **Import running (2026-12-23)**; the checks, the same load test and a 30-minute load test spread over all 6 months follow |
+| **Range node with 6 months** | **Imported (2026-12-23), node being tested**: the checks, the same load test, and a 30-minute load test spread over all 6 months |
 | Start a node from a disk snapshot | Not done |
 | Several live nodes together, over a real network | Not done |
 
@@ -468,8 +472,8 @@ the 30-minute test will.
   GB at start (26.2 GB with 3 months, 27.8 GB with 4). Plan ~40 GB for a range ending near today.
   Older ranges have a smaller state and should need less; not measured.
 - **Start-up:** 35 minutes with 3 months, 36–38 minutes with 4 (measured on EBS at 16,000 IOPS).
-- **Disk:** six recent months take about 6.3 TB (node store and key file 5.3 TB measured,
-  `transaction.db` still being built). All of history is ~43 TB on a full-history node (observed).
+- **Disk:** six recent months take 6.3 TB (measured: node store 4.99 TB, key file 0.32 TB,
+  `transaction.db` 0.99 TB). All of history is ~43 TB on a full-history node (observed).
 - **Range nodes need provisioned IOPS.** At gp3's default 3,000 IOPS one node served 59 requests/s in
   an earlier test, and starting took 20 minutes even with a small database.
 - **Demand is far below capacity:** ~73 requests/s for all old history together, spread over all
@@ -586,6 +590,7 @@ router's `RESULTS.md` and `TESTPLAN.md`.
 | Test | Result | Needed |
 |---|---|---|
 | Import, 3 months | 9 h 1 min (old importer 29 h 15 min) | Once per range |
+| Import, 6 months | 25 h 49 min | Once per range |
 | Live node, real Clio requests, 32 workers | 1,000 requests/s, none refused, median 1 ms | ~2,600 for all live nodes together |
 | Range node, 4 months, 32 workers | 217 requests/s, median 177 ms | ~73 for all ranges together |
 | Range node start, 4 months | 36–38 min | |
