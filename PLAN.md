@@ -161,6 +161,9 @@ where 20,000-ledger chunks alone would cost ~54 TB of *duplicated checkpoints on
 
 ### Chunk size decision: 150,000 ledgers (2026-09-29)
 
+> **Replaced 2026-12-23: one month per chunk, 680,000 ledgers (~160 chunks).** Fewer copies of the
+> starting state. The reasoning below is kept for the record.
+
 Every `.xrla` chunk (as built today) carries its own full checkpoint, so total archive size is
 `floor (32–35 TB, fixed) + chunk_count × checkpoint_size`. Checkpoint size, measured by exact
 subtraction of real chunk totals (not a bytes/node average, which overestimates by ~30% — see
@@ -831,3 +834,460 @@ vs. range index) in Phase 1 alongside checkpoint spacing.
     (same replay-to-N, different object type + a linked-list walk). DEX order-book reconstruction
     additionally needs the book-base hash computation + directory-page walk. All three read
     existing chunk data only — no new export. Not started.
+
+15. **CI: golden-output test for every importer/writer change.** Not started. The rule (see
+    `crates/xrla-nudb/NUDB_FORMAT.md`, "output contract"): the same chunks must always import to
+    the same store. Any change to `xrla-import`, `xrla-nudb` (writer) or the `xrla-common` code
+    they use (`serialize`, `state_tree`, `meta_decode`, `tx_types`) must be checked against the
+    output of a known-good importer, not just unit tests. First done by hand on 2026-12-17 for
+    the memory change (old vs new build, same chunks: `nudb.dat`/`nudb.key` byte-identical,
+    every `ledger.db`/`transaction.db` table identical in content); that manual run is what this
+    automates. A previous change that only had unit tests wrote ~8% duplicate records before it
+    was caught — this test would have failed it at once.
+    - **Golden results, not a second build.** Store, per test case, the SHA-256 of `nudb.dat` and
+      `nudb.key` and a content hash of every table in `ledger.db` and `transaction.db` (rows sorted
+      by all columns, dumped in SQLite quote mode so blobs are compared in full; file bytes of
+      SQLite databases are not stable and must not be compared). Produced once by a known-good
+      build, committed as a small file, e.g. `tests/golden/*.json`.
+    - **Cases:** one chunk; adjacent chunks in one run (checkpoint carry-over and the
+      boundary-ledger row/header); overlapping chunks; with and without `--txdb`; a v2 (buffered)
+      chunk. A case must contain real repeats (state returning to an earlier content), which
+      real mainnet data always does within a few thousand ledgers.
+    - **Where it runs.** Mainnet chunks carry a ~10 GB state snapshot each, too big for GitHub's
+      hosted runners. Two jobs: (a) every PR, hosted runner: the small chunks of the private
+      PoC network (network 3001, ~90 MB per 10k ledgers, e.g. `/space/chunks-full` on the PoC
+      VM), stored as a release asset or in S3; (b) PRs touching the paths above, a self-hosted
+      runner with the mainnet chunks on local disk: one 22,701-ledger chunk and two adjacent
+      10k chunks, about 40 minutes.
+    - **Changing the golden results** is a reviewed, deliberate step: the PR must say which
+      outputs change and why (e.g. the 2026-12-17 boundary fix adds one `ledger.db` row per
+      chunk boundary), and regenerate the files with the new build.
+    - **Also record** wall time and peak RSS per case and fail on a regression beyond a set
+      margin (e.g. +10%), since memory was the reason for the 2026-12-17 change.
+    - **One case larger than RAM**, end to end with `--txdb`: every earlier test fit in memory,
+      which hid the `transaction.db` index build that took hours on the first one-month import
+      (2026-12-17; fixed by staging the tables, see `txdb.rs`). Record each end step's time.
+
+16. **Importer: resume a stopped run instead of starting over.** Do right after the export 1
+    import finishes (agreed 2026-12-17). Today a run keeps its NuDB key index and `ledger.db` rows
+    only in memory until the very end, so stopping it at any point (crash, OOM, a fix that needs a
+    new build) loses all of it — on 2026-12-17 that cost a full 5.5-hour month of replay, and on
+    2026-12-20 a failed month 2 append lost 11 h 58 min (item 17). Save
+    progress to disk as it goes (e.g. at each chunk/file boundary: the written-node index, the
+    `ledger.db` rows, the live state and the anchor) so a run can continue from its last saved
+    point. The resumed run's output must be byte-identical to an uninterrupted run (same golden
+    test as item 15, plus a stop-and-resume case).
+
+17. **Importer: `--append`, add a chunk to a store that already exists.** Built 2026-12-19; months
+    1-3 appended into one store by 2026-12-21, month 4 next. Results and lessons at the end of
+    this item.
+    Why: one run keeps an index of every node it writes in memory (a month peaks at 68-89 GB on a
+    123 GB machine), so four months cannot go in one run. The four monthly runs of 2026-12-17/18
+    each wrote a new store, which left four databases instead of one.
+
+    **Output contract.** Importing A, then appending B, gives the same `nudb.dat` and `nudb.key`,
+    byte for byte, as one run over A and B. `ledger.db` and `transaction.db` hold the same rows,
+    rowids and schema (their file bytes differ: SQLite's change counter and page layout).
+
+    **What it holds in memory.** This run's index only, plus a Bloom filter over the old store's
+    keys (16 bits per old key). No index over earlier months.
+
+    - **Open.** Read the old `.key` once, in order: build the Bloom filter, count the entries, find
+      where the data records end, and keep the entries of old spill records in memory. Spill
+      records sit at the end of the `.dat`; they are cut off, because a one-run store has them
+      only after the last data record. New records are then written from that point.
+    - **Is a node already stored?** This run's index first. Then the Bloom filter: "no" is final.
+      "Maybe" reads the old bucket from the `.key` and, on an `nhash` match, the record's key from
+      the `.dat`. So the check stays exact, as in one run.
+    - **Checkpoint.** A month's checkpoint is nearly all nodes the store already has. Checking
+      each one on disk would be hundreds of millions of reads. Instead walk the tree from the
+      root: a node found in the store is skipped with everything under it (the store holds whole
+      trees only, so a stored node's children are stored too). Only the path of changed nodes is
+      checked. The missing nodes are then written in the checkpoint's own order, which is the
+      order one run writes them in. Needs verification on (it proves the checkpoint has no node
+      outside the tree).
+    - **Key file.** Rebuilt for old plus new entries, bucket by bucket, without loading the old
+      entries: new bucket `b` only takes entries from old buckets `b mod (M/2)` and
+      `b mod (M/2) + M/2` (`M` = old modulus), so the old `.key` is read in order, a few passes.
+    - **Crash safety.** Before the `.dat` is touched, its old length and old spill records are
+      saved to `nudb.dat.append`. A later `--append` run that finds this file puts the `.dat`
+      back first. At the end: new `.key` written beside the old one, `nudb.dat.append` renamed to
+      `.done`, new `.key` renamed into place, `.done` removed.
+    - **`ledger.db`.** Already merges. The parent hash of the first ledger is read from the last
+      row of the existing `ledger.db`; the chunk must start at that ledger + 1.
+    - **`transaction.db`.** One SQLite transaction with a rollback journal: copy the staged rows
+      (rowids continue after the existing ones). The two indexes that start with `LedgerSeq`
+      (`TxLgrIndex`, `AcctLgrIndex`) stay and grow at the end. The two ordered by transaction
+      hash and by account (`AcctTxIDIndex`, `AcctTxIndex`) are dropped and built again, because
+      a new range adds entries to every page of them. That build reads `AccountTransactions`
+      only, not the transaction blobs, but it does grow with each range (29 min on top of one
+      month, 49 min on top of two; the row copy grows much more, see "Learnt" below).
+    - **`--merge-dat`.** The same result from a range that is already imported as its own store:
+      its `.dat` records are fed, in order, to the appending writer, and its `ledger.db` and
+      `transaction.db` rows are copied. No chunk replay (`merge.rs`).
+
+    **Proof.** A test that imports two chunks in one run, and again as import + `--append`, then
+    compares the four files as above. Then the same on two real day chunks before any month.
+    Not in this item: item 16 (a run that stops still starts its own chunk over).
+
+    **How we know the result is correct, and why two runs give the same bytes.**
+    - *Same bytes.* Nothing in `nudb.dat` or `nudb.key` depends on the run. The input is the same
+      chunk files; records are written in chunk order (ledger by ledger, and in the chunk's own
+      order within a ledger); a node is stored once, where it first appears; and the header's uid,
+      appnum and salt, which xrpld picks at random, are fixed constants here. Dates and thread
+      timing never reach the files: other threads parse and check, one thread writes. So an import
+      can be compared with another by checksum, on another machine, without copying terabytes.
+    - *Why a match means correct.* (1) The older import's answers matched a real full-history node
+      (240 of 240, below), and equal bytes give equal answers. (2) Independently, every ledger's
+      hash is recomputed during the import and chained to its parent; those hashes come from the
+      XRPL network, not from us, and a mismatch stops the import.
+    - *What it does not show.* An error in both imports that neither the hashes nor the 240
+      answers would reveal.
+    - *SQLite files are compared by row, not by byte.* `ledger.db` and `transaction.db` hold the
+      same rows, rowids and schema, but SQLite may lay out its pages differently.
+    - *Comparing with a longer store.* An append only adds to the end of the `.dat`, so months 1-3
+      are the first 2,550,719,252,337 bytes of the 4-month `nudb.dat` (the 3-month file also has
+      spill records after them). `nudb.key` cannot be compared that way: it is rebuilt for the
+      whole store at every append.
+    - *Status.* Shown on two real 10,000-ledger chunks, also after a kill and rerun (2026-12-22).
+      **On three full months (2026-12-23), new importer against old: everything compared matches.**
+      The first 2,550,719,252,337 bytes of `nudb.dat` (sha256
+      `6091b46891641acf7693899842f418060f608d0db9870663b84f691c2dd56d6a`), `ledger.db`, all
+      453,618,776 `AccountTransactions` rows, and the `Transactions` row count (241,357,692; the
+      stored bytes were not compared again). `nudb.key` was not compared: the old one covered 4 months.
+
+    **Done (measured).**
+    - Proof on two real 10,000-ledger mainnet chunks (107,481,000-107,500,999): `nudb.dat` and
+      `nudb.key` byte-identical to one run; `ledger.db` and `transaction.db` same rows (1,996,291
+      transactions, 3,816,992 account rows) and schema; SQLite integrity ok.
+    - Months appended into one store on `xrpld-poc-fh-usw2-01` (6 TB gp3, 16,000 IOPS):
+
+      | Run | Total | Replay | Row copy | Index build |
+      |---|---|---|---|---|
+      | Month 1, own import | 6 h 35 min | | | |
+      | Month 2, imported alone (for comparison) | 7 h 02 min | ~4 h 31 min | ~55 min | |
+      | Month 2 appended | 9 h 29 min | 4 h 52 min | 3 h 58 min (14,306 s) | 29 min (1,747 s) |
+      | Month 3 appended | 13 h 11 min | 6 h 02 min | 6 h 06 min (21,983 s) | 49 min (2,920 s) |
+
+      After month 3: 2,039,999 ledgers (105,927,193-107,967,191); `nudb.dat` 2.55 TB, `nudb.key`
+      164 GB, `transaction.db` 519 GB; importer peak RSS 85 GB.
+    - xrpld 3.4.1 `--archive` on the 3-month store: ready in 34 min 52 s (one node alone on the
+      volume), 26.2 GB RSS; 90 of 90 checks passed (hashes and parents against `ledger.db` at the
+      first, middle and last ledger of each month, `tx`, `ledger_data`, `account_info`,
+      `account_tx` across all months and across both joins, out-of-range refused); no `short read`.
+    - Same store against the real full-history node `livenet-fh-usw2-01` (read only): 240 of 240
+      identical (160 `account_info`, 40 deleted accounts answering `actNotFound` on both, 40 ledger
+      headers spread over the 3 months).
+
+    **Learnt.**
+    - **The row copy, not the index build, is what grows.** It took 55 min for a month imported
+      alone, 3 h 58 min on top of one month, 6 h 06 min on top of two. Likely cause (read from the
+      code, not measured): `Transactions.TransID` is the primary key, so every row is inserted at a
+      random place in an index that holds every earlier month's hashes; with an 8 GB SQLite cache,
+      once that index is bigger than the cache each insert reads and writes the disk. Change for
+      month 4: the copy's cache is sized from `MemAvailable` minus 8 GB (never under 8 GB)
+      (`copy_cache_kib` in `txdb.rs`). If that is not enough, insert in hash order (needs a design
+      that keeps rowids identical to one run).
+    - **SQLite's temp files must not go to the root disk.** On 2026-12-20 the month 2 append failed
+      after 11 h 58 min: "database or disk is full", because the run had no `SQLITE_TMPDIR` and the
+      index build's temp file went to the 145 GB root disk. The importer now sets it itself
+      (`--tmp-dir`, else `$SQLITE_TMPDIR`, else `sqlite-tmp` beside `--dat`). The run rolled back
+      cleanly (checked by content, not just size).
+    - **Spill records must be written as whole buckets.** xrpld reads 4,094 bytes at every spill
+      pointer; a short spill record near the end of `nudb.dat` crashed xrpld with `short read`
+      (months 2 and 3, first imports). Fixed in the writer, see `NUDB_FORMAT.md`.
+    - **Start-up depends on the last ledger's state tree, not on the number of months.** 3 months
+      started in 35 min; month 1 alone had taken 1 h 23 min, but that was with four nodes starting
+      at once on the same volume. The 1 h 23 min is not a single-node number.
+    - **Plan for space and memory before each month.** A month adds about 1 TB to `nudb.dat` plus
+      a new key file, the staging file and a rollback journal; the importer peaked at 85 GB of 123.
+    - `--merge-dat` was built but is not used; months are added from their downloaded chunks.
+
+    **Against xrpld's own sync (2026-12-22).** Compare whole jobs, not replay alone: xrpld's sync
+    includes downloading, storing and indexing.
+
+    | 3 months, 2.04 million ledgers | Time |
+    |---|---|
+    | Download of the chunks | ~1 h 25 min (measured on `xrpld-poc-fh-usw2-01`) |
+    | Import: replay, key file, row copy, indexes | **9 h 1 min** (measured: 1 h 51 min, 2 h 48 min, 4 h 22 min) |
+    | **Ours in total** | **~10.5 h** |
+    | **xrpld from its peers, at 1.7 ledgers a second** | **~14 days** (**estimate**), about 30 times longer |
+
+    - *xrpld's rate.* It filled 107,297,193 to about 107,368,192 (71,000 ledgers) in about 11.5
+      hours on 2026-10-02/03, waiting mostly on peers. Another run did 200,000 ledgers in 24 hours
+      (2.3 a second); its range was not recorded.
+    - *Ledgers are not equally heavy.* That range has 2,389 nodes and 136 transactions per ledger.
+      The stretch from 107,760,000 has 3,161 and 173 (up to about 107,858,000), so xrpld should
+      drop to about 1.3 a second there (**estimate**, if time grows with nodes; not timed).
+    - *Same for our replay.* In month 3 it went from about 5,500 to 3,900 ledgers a minute while
+      nodes per ledger rose from about 2,000 to 2,700: about 10.5-10.9 million nodes a minute both
+      times. Estimate import time from nodes, not ledgers. The limit is the one writing thread,
+      which was waiting on the disk in about two thirds of the samples.
+    - *Not counted:* exporting the chunks, done once and reused by every new node.
+
+    **The faster importer (2026-12-22).** Three threads (read, check on all cores, one writer), two
+    staging files, a SQLite cache of 8 to 40 GiB, index sorts on 8 threads, and
+    `--defer-tx-indexes`, which builds the two hash- and account-ordered indexes only once, on the
+    last month.
+
+    | | Old importer | New importer |
+    |---|---|---|
+    | 3 months into one store | 29 h 15 min | **9 h 1 min** |
+    | Row copy, month 3 | 6 h 06 min | 46 min |
+    | Peak memory | 85 GB | 86 GiB |
+
+    The row copy still slows down with every month, because of the `TransID` primary key. In the
+    6-month import it took 553, 1,196, 2,135, 3,152 and 4,583 s for months 1 to 5: from 10 to 50
+    seconds per million transactions.
+
+18. **Range node: tests left for later** (on the 4-month store, after month 4).
+    - `book_offers` alone, cold cache, random old ledgers (only measured inside the mix so far).
+    - `account_objects` and `ledger_data` on very large accounts.
+    - One `ripple_path_find` at an old ledger: does xrpld answer it with no peers? If not, extend
+      the `--archive` patch or leave old-ledger path finding unsupported.
+    - Find the method mix of old-ledger traffic (Clio's age histogram has no method label), so the
+      per-range demand estimate can be weighted by cost.
+    - Measure a restore from an EBS snapshot: time to serving with and without fast snapshot restore.
+    - Time one month's import on an NVMe instance with enough RAM for the whole hash index (the
+      one-time import could run there and be copied to EBS).
+
+19. **Live node capacity, and a database change to do later.** Measured 2026-12-22 on
+    `xrpld-poc-hub-use1-01` (8 cores, stock xrpld 3.4.1, 570,000 ledgers), sent straight to the node
+    from another machine: 156,000 recorded Clio requests, without `submit`, `subscribe`, the
+    NFT-only methods and ledgers the node does not hold.
+
+    | `[workers]` | 1,000 req/s | 1,500 req/s | 2,000 req/s |
+    |---|---|---|---|
+    | 6 (default for `node_size=medium`) | 67% refused (`tooBusy`); 700 req/s: none | | |
+    | **32** | **none refused, median 1 ms** | 3% refused, 57 ms | 5% refused, 198 ms |
+    | 64 | none refused, median 1 ms | 5% refused, 137 ms | 19% refused, 946 ms |
+
+    - **Use `[workers] 32`.** The best of the three tested; 32 and 64 used the same requests, 6 used
+      other ones from the same sample. One run of 64. Nothing between was tested. With 64 the node
+      stayed in sync and memory at 13-14 GB: slower, not broken. xrpld accepts 1 to 1,024.
+    - **Nodes needed: 4** (calculated, several nodes together not tested). Clio gets about 2,130
+      req/s on average and stays under about 2,800 for 99.9% of the time (30 days); 93% goes to live
+      nodes, so about 2,600, at 1,000 per node = 3, plus 1 spare. One 5-minute spike reached 4,929
+      (2 December, 2,994 of it `account_tx`); 4 nodes would probably refuse some of that.
+    - **The December figure of about 2,000 req/s per node is too high to plan with:** that replay
+      went through the router and repeated the same requests, so caching probably helped. Its
+      "4,250 req/s" for Clio counted each request twice (`started` and `finished`).
+    - **What holds it back:** all `account_tx` and `tx` lookups share one SQLite connection behind
+      one lock (`DatabaseCon::checkoutDb`), held while a page is read. xrpld logs waits over 10 ms:
+      4,491 with 32 workers (median 97 ms) and 4,938 with 64 (median 265 ms), about 6 and 16 workers
+      stuck in that line on average. CPU was not full (up to 6 of 8 cores) and the disk answered in
+      0.1 ms. Other shared locks (caches) were not measured.
+    - **To do later (not started, not tested):** a small pool of read-only SQLite connections for
+      `account_tx` and `tx`, so they run in parallel. Expected to help live and range nodes, which
+      share this code. Test: the same requests at 1,000-2,000 req/s, and the same answers as stock.
+
+## Early Stage 2 results (moved from PROPOSAL.md, 2026-12-23)
+
+Kept as they were written. Where they differ from the proposal or from items 17 to 19 above, those
+are newer: in particular the node counts, the import times and the requests per live node.
+
+### What traffic looks like (observed, Clio dashboard, 7 days)
+
+- **~1,760 requests/s average, ~2,070 peak**, flat for 90 days, on 5 read nodes (~350 req/s each).
+- Biggest methods: `account_info` 350, `ping` 296, `ledger` 250, **`account_tx` 138**,
+  `server_info` 136, `nft_sell_offers` 130, `amm_info` 105, `book_offers` 101, **`tx` 25**.
+- **89% of ledger-scoped requests ask for the newest ledger; ~94% stay within the last ~5 days.** So
+  the live nodes carry most of the load.
+
+### One xrpld node, measured
+
+Test node (16 vCPU, xrpld 3.4.1, about 380,000 ledgers), requests sent from the same machine:
+
+| Method | Max requests/s | Typical latency at that load | Notes |
+|---|---|---|---|
+| `account_info` | ~13,400 | 2 ms | ~1% `actNotFound` (account does not exist) |
+| `ledger` (90% latest) | ~13,400 | 2 ms | |
+| `tx` by hash | ~7,900 | 1–4 ms | |
+| `book_offers` (XRP/RLUSD, 20) | ~2,400 | 3–13 ms | above that xrpld refuses with `tooBusy` |
+| `account_tx` (20, newest) | ~1,070 | 30 ms | |
+| **Clio-weighted mix** | **~4,650** | p50 11 ms, p95 26 ms | ~8.5% errors (`tooBusy` and `actNotFound`) |
+
+xrpld stayed in sync throughout. These numbers are optimistic: no network or TLS, a small warm
+database, five methods only, short runs. They still say one node can carry production's average of
+~1,760 requests/s; the PoC repeats the test over the network.
+
+### PoC plan
+
+On the test node, plus one live node:
+
+1. **Find the exact change.** Start xrpld with peers off on a node seeded from a chunk and call
+   `account_tx`, `tx`, `ledger`, `account_info`, `book_offers`, `ledger_entry` and `amm_info` on the
+   imported ledgers. Record what it refuses and why. **Done**, on the 22,701-ledger chunk (not the
+   150k one); see "PoC results".
+2. **Patch xrpld.** **Done**: the patch is 3 lines (`--archive`).
+3. **Range node:** `--verify-only` on the 150k chunk (38 minutes), then import with `--txdb`
+   (47 minutes) into the patched xrpld. Not run yet; it is the next test, and it tells us whether
+   memory depends on the number of ledgers in a range (see "Sizing").
+4. **Live node:** stock xrpld synced to the tip, keeping about 2 weeks.
+5. **Minimal router:** the methods above, one range in the manifest, the transaction hash index
+   `xrla-index` already builds, ledger hashes from `ledger.db`, and `account_tx` walking from the
+   live node into the range node.
+6. **Correctness:** compare sampled requests through the router with s2 and an xrpld node:
+   `account_tx` crossing from live into range, `account_info` and `ledger_entry` at random old
+   ledgers, `ledger` and `tx` by hash, `book_offers` at old ledgers. Missing and extra results are
+   counted separately.
+7. **Speed:** load test through the router from a separate machine.
+8. **Rebuild drill:** wipe the range node, rebuild it from the chunk, time it.
+
+**Not in the PoC:** the NFT-only methods, replicas, more than one range, full history, publishing.
+
+### PoC results (steps 1 and 2, run 2026-11-26)
+
+**Setup.** One chunk, ledgers 107,370,001–107,392,700 (22,700 ledgers), on the POC VM (16 vCPU,
+123 GB RAM, all data in the page cache). `xrla-import --txdb` took 10 min 25 s with a 22.8 GB peak
+and wrote a 40 GB node store, a 6.1 GB `transaction.db` and a 9 MB `ledger.db`. xrpld was started
+with peers off and the range forced present (`--ledger 107392700 --force_ledger_present_range
+107370001,107392700`). It reports `complete_ledgers: 107370001-107392700` and every answer comes back
+`validated: true`.
+
+**Correct answers.** Same requests to the range node and to s2, at ledger 107,380,000, one account
+and one ledger (a spot check, not a full comparison):
+
+| Method | Against s2 |
+|---|---|
+| `ledger`, `tx`, `account_info`, `ledger_entry`, `amm_info` | Identical |
+| `book_offers` | Same offers; s2 leaves out the `validated` field |
+| `account_tx` | Same transactions; the paging marker differs by one (`seq` 36 against 37) |
+
+**Speed.** Same load script on the same machine for both, load generated locally, best of 32 and 64
+clients, requests per second:
+
+| Method | p2p node (Oct 14, 3.4.1) | Range node, `--archive` |
+|---|---|---|
+| `account_info` | 13,450 | 20,635 |
+| `ledger` | 13,426 | 21,370 |
+| `tx` | 7,880 | 10,010 |
+| `book_offers` | 2,441 | 3,009 |
+| `account_tx` | 1,067 | 2,843 |
+| **Clio-weighted mix** | **4,647** | **11,201** |
+
+Caveats: the p2p numbers are from October on a smaller database and were not rerun; the range node
+holds one chunk and is xrpld 3.5.0-b0 (same source commit as the patched build). Two things held the
+range node back in earlier runs and are fixed: the one-thread limit above, and xrpld's debug-level
+logging (a 14 GB log with ~5 million lines in one run; run range nodes at warning level).
+
+**Clio today, for scale** (Clio dashboard, last 31 days): 1,671 requests/s average, 2,581 peak,
+543 at the busiest host; the 5 read-only hosts (16 vCPU each) average 10.5% CPU and peak at 21–23%.
+This is production load, not Clio's limit, and its latencies (server-side, real traffic, ScyllaDB)
+cannot be compared with the test above. A same-load comparison needs the same test run against a
+Clio; it is planned on devnet and not done.
+
+### One range node with three months (run 2026-12-21)
+
+**Setup.** Months 1–3 (ledgers 105,927,193–107,967,191, 2,039,999 ledgers) imported into **one**
+store with `xrla-import --append`, one month at a time from the downloaded chunks: `nudb.dat`
+2.55 TB, `nudb.key` 164 GB, `transaction.db` 519 GB. One xrpld 3.4.1 `--archive` on a 6 TB gp3
+volume at 16,000 IOPS, alone on the volume, on the POC VM (16 vCPU, 123 GB RAM).
+
+| Check | Result |
+|---|---|
+| Start-up | **34 min 52 s** to ready, 26.2 GB RSS, disk at the 16,000 IOPS cap while loading |
+| Correct answers, own checks | 90 of 90: hashes and parents against `ledger.db` at the first, middle and last ledger of each month; `tx`, `ledger_data`, `account_info`; `account_tx` both ways across all months and across both joins; out-of-range ledgers refused |
+| Against the real full-history node (`livenet-fh-usw2-01`, read only) | 240 of 240 identical: 160 `account_info`, 40 deleted accounts (`actNotFound` on both), 40 ledger headers spread over the 3 months |
+| Load, Clio-weighted mix, 64 clients, 120 s, page cache emptied, every request at a random ledger | **121 requests/s**, p50 429 ms, p95 1,068 ms, p99 1,747 ms; disk ~9,700 reads/s (~80 per request); the only errors were 389 `actNotFound`/`entryNotFound` for accounts deleted before the asked ledger (checked: each exists the ledger before its `AccountDelete` and is gone at it) |
+
+**What it shows.** A 3-month store works and gives the same answers as a full-history node.
+Start-up follows the last ledger's state, not the number of months (3 months started faster than an
+earlier 1-month node that shared its volume with three others). Cold random old-ledger load is
+disk-bound: 121 requests/s at 16,000 IOPS against 59 at 3,000.
+
+**Import time grows with the store.** Months 2 and 3 took 9 h 29 min and 13 h 11 min to append,
+against ~7 h each imported alone. The growth is the `transaction.db` row copy (55 min alone, 3 h 58
+min and 6 h 06 min appended); likely cause, not yet measured: the transaction-hash primary key no
+longer fits SQLite's 8 GB cache. Month 4 runs with a cache sized from free memory. A finished
+range is imported once and copied from snapshots after that, so this cost matters for the range
+that is still growing.
+
+### Sizing a range node
+
+**Measured** (one range of 22,700 ledgers): 46 GB on disk after import; xrpld uses 29–30 GB of RAM
+at start-up and settles at ~27.5 GB; start-up takes ~3 minutes (local NVMe, data already in page cache). The start-up reads the whole state
+of the range's last ledger (~28 million objects), so RAM follows the **state size at the end of the
+range**, not the number of ledgers. Confirmed with a 3-month range (above): 26.2 GB, 35 min on EBS.
+Older ranges have a smaller state and need less RAM.
+
+**Best estimate for a longer range, without importing** (from the measurement and xrpld's cache
+limits in `Config.cpp`; not tested): xrpld keeps the whole state tree of the ledger it loaded at
+start in memory, which is the ~27.5 GB measured, about **1 KB per state node** (28.4 million nodes).
+Forcing a longer range present costs nothing extra, so start-up RAM should be the same for 1 chunk
+or 17. While serving, reads at other ledgers go through a node cache capped at 8.4 million entries
+(`node_size = huge`), about **+8 GB at most** at 1 KB each. The load test mostly read the newest
+ledger, so that growth was not exercised. **Plan on ~40 GB for a range ending at today's state**, and
+~1 KB × the state nodes at the last ledger, plus ~8 GB, for an older range. The state size of old
+eras is not measured.
+
+**Disk, from chunk sizes** (**estimate**): ~10 GB per chunk start plus ~1.3 MB per ledger; a recent
+150k chunk imports to ~230 GB (~190 GB node store + ~38 GB `transaction.db`, measured). All of
+history is ~43 TB on a full-history node (observed).
+
+| Node holds | Ledgers (recent era; older eras are smaller, so more fit) | Nodes for full history (**estimate**, from the 43 TB total) |
+|---|---|---|
+| 4 TB (~17 chunks of 150k) | ~2.5 million | ~11 |
+| 8 TB | ~5 million | ~6 |
+| 16 TB (largest gp3 volume, **verify**) | ~10 million | ~3 |
+
+**Proposed start: 4 TB per node (~2.5 million ledgers, ~17 weeks of mainnet).** More ledgers per
+node means fewer nodes and fewer hops for `account_tx`; fewer means a loss costs less to rebuild (17
+chunks at ~47 minutes each with `--txdb` is ~13 hours of import, one after another; importing that
+many chunks into one node is not tested, and neither is restoring from an EBS snapshot, which loads
+data lazily). If RAM does not depend on the number of ledgers (not tested, see above), disk and
+rebuild time decide this choice. Each range runs on 2–3 replicas.
+
+**Instance.** Everything above was measured on an **i4i.4xlarge** (16 vCPU, 128 GB RAM) with the
+database on its **local NVMe instance storage, not EBS**, and the data sat in the page cache during
+the load tests (no disk reads). For the newest range use the same CPU and RAM, **16 vCPU and 128 GB**
+(r6i.4xlarge has the same, with EBS only); ~40 GB is xrpld, the rest is page cache. Older ranges have
+a smaller state and see little traffic (see the request rate per range below), so a
+64 GB class instance (r6i.2xlarge) is probably enough; **untested**. CPU is not the constraint: the
+mix at 11,200 requests/s used ~7.6 cores.
+
+**Local NVMe loses its data when the instance stops, so range nodes should use EBS, which is slower.**
+gp3 gives 3,000 IOPS and 125 MB/s by default, up to 16,000 IOPS and 1,000 MB/s (**verify**); the
+instance NVMe does far more.
+
+**Measured on EBS** (the same 46 GB database on a 150 GB gp3 volume at the default 3,000 IOPS and
+125 MB/s, page cache emptied first). **Start-up took 20 minutes** against 3 minutes on NVMe (both
+cold). For requests at the newest ledger, which are served from RAM, speed matched NVMe (the
+Clio-weighted mix gave ~12,900 requests/s). **For requests at random old ledgers, EBS is the limit.**
+Every ledger-scoped request asked for a random ledger in the range, 32 clients, cache emptied:
+
+| Method | NVMe | gp3, 3,000 IOPS |
+|---|---|---|
+| `account_info` | 13,514 requests/s | **332** |
+| `book_offers` | 1,058 | **7.5** (p50 5 s) |
+| Clio-weighted mix (64 clients) | 10,143 (p50 5 ms) | **59** (p50 952 ms) |
+| `ledger` / `tx` / `account_tx` | 22,395 / 10,890 / 2,075 | 21,080 / 10,372 / 2,763 |
+
+On EBS the disk sat at 3,100–3,700 reads a second, the volume's limit: about 10 reads per
+`account_info` and ~490 per `book_offers`. `ledger`, `tx` and `account_tx` do not read random state,
+so they did not change. So **range nodes need provisioned IOPS**.
+
+**Request rate per range** (Clio's ledger-age histogram, mainnet, 31 days to 2026-11-27): ~73
+requests/s ask for ledgers older than 100k ledgers, ~44 older than 10M. So ~29 requests/s fall
+between 100k and 10M ledgers behind the tip, about **2.9 requests/s per million ledgers** if spread
+evenly by age (**estimate**; ranges nearer the tip get more). That is about 2 requests/s for a
+1-month range, 6 for 3 months, 24 for a year, against 121 measured on one cold 3-month node. This
+replaces an earlier guess (~6% of all requests, ~100/s) that was not from this histogram.
+
+gp3 at 16,000 IOPS and 1,000 MB/s costs about $100 a month more per volume (**verify**).
+Caveats: this test sends only random old-ledger requests, which is harder than real traffic; the
+46 GB database fits in RAM, so a 4 TB node reads more from disk; the volume was still being
+optimized after a resize.
+
+**Total instances** (**estimate**; the router adds about 1 ms and under 5% to a request in the test below, so its count follows connections, not requests). Range nodes:
+~11 ranges (43 TB at 4 TB each) × 2–3 replicas = **22–33**. Live nodes: ~3 (production averages ~1,670
+requests/s; one test node served 11,200 on the mix; the rest is redundancy). Routers: ~2–3
+(stateless). **About 27–39 instances in total.** With 8 TB nodes it is ~6 ranges, so ~17–24 in total.
+
+### Cost
+
+Not estimated yet. It removes Clio and ScyllaDB (**$232k/year across devnet, testnet and mainnet**;
+the mainnet-only share is not known). It adds live nodes (production's ~1,760 req/s average is
+below what one node served in the test, so a few for redundancy; **estimate**), range nodes (their
+number depends on how many chunks fit on a node; full-history total not measured), and router
+nodes. **Not included:** engineering time (the largest cost) and the period when both systems run.
