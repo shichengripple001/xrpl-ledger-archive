@@ -14,7 +14,7 @@ a query service built on them that can replace s2 (Clio) without ScyllaDB.
 
 | | Where it stands (2026-12-23) |
 |---|---|
-| **The tool** | Works on recent ledgers: export, verify without a node, look up accounts and transactions, load into xrpld |
+| **The tool** | **Built and used on production data: the exported ledgers were used to repair Clio's full-history database, back to June 2026.** It exports history from xrpld into files, checks them against the ledger hashes, finds an account's transactions directly in the files, and loads them into a new xrpld node. Six months have been loaded into one node |
 | **Loading xrpld** | Six months in 26 hours, against about 28 days with xrpld's own sync (**estimate**): about 26 times faster, or 23 times with the download counted |
 | **The query service** | The parts work together in tests: router, live nodes, range nodes. One range node has served 6 months correctly. With a change to xrpld's database access, one node answered 371 real requests a second with no failures; we estimate that about 100 a second land on it, and we expect it to be the busiest range. Still to do: the same change on live nodes |
 | **Cost** | **Estimated, not a quote:** about $100,000–150,000 a year for mainnet. Clio is estimated at $257,000–310,000, but its database cost covers three networks, so the saving is not proven yet. See "Cost" |
@@ -213,7 +213,8 @@ and time".
   coins and transaction count.
 - **Batch transactions:** all 370 transactions in ledger 107,698,395 (301 of them `Batch`) matched
   xrpld's own rows: type, sender, sequence, position in the ledger and the set of accounts.
-- **Repairing Clio:** the team used the tool to repair Clio's full-history database, and it worked.
+- **Repairing Clio:** the exported ledgers were used to repair Clio's full-history database, back to June
+  2026, and it worked.
 
 ### What is left
 
