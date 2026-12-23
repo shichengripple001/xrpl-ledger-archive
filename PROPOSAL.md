@@ -17,7 +17,7 @@ a query service built on them that can replace s2 (Clio) without ScyllaDB.
 | **The tool** | Works on recent ledgers: export, verify without a node, look up accounts and transactions, load into xrpld |
 | **Loading xrpld** | Three months in 9 hours, against about 14 days from peers (**estimate**) |
 | **The query service** | The parts work together in tests: router, live nodes, range nodes. One range node has served 4 months; 6 months is being tested |
-| **Cost** | About $102,000 a year for mainnet, against about $257,000–310,000 for Clio, whose database covers three networks (**estimate**, see "Cost") |
+| **Cost** | **Estimated, not a quote:** about $100,000–150,000 a year for mainnet. Clio is estimated at $257,000–310,000, but its database cost covers three networks, so the saving is not proven yet. See "Cost" |
 | **Not done** | Exporting all of history, publishing the files, the NFT-only methods, production |
 
 **Needed now:** a decision on the file format, compression and hosting, because changing the format
@@ -490,11 +490,15 @@ the import and has not been tested.
 
 ### Cost
 
-**About $102,000 a year for mainnet, against about $257,000–310,000 for Clio** (**estimate**). AWS
-prices are from memory and must be checked; ours assume discounted
-rather than list prices for EC2 and EBS.
+**Every number in this section is an estimate, not a bill or a quote.** Ours is about
+**$100,000–150,000 a year** for mainnet. Clio is about $257,000–310,000, but that includes its
+database for three networks, so **the saving is not proven yet**.
 
-| Ours, per year | |
+Machine, disk and S3 list prices were checked against AWS's price list on 2026-12-23 (us-west-2). Ours
+assume discounted rather than list prices for EC2 and EBS; at list prices it would be about twice as
+much.
+
+| Ours, per year (**estimate**, low end) | |
 |---|---|
 | EC2: 14 range nodes, 4 live nodes, 2–3 routers | ~$52,000 |
 | EBS: 2 copies of ~43 TB, plus faster disks for the newer ranges | ~$50,000 |
@@ -502,11 +506,12 @@ rather than list prices for EC2 and EBS.
 
 - **This assumes smaller machines for old ranges** (32 and 64 GB), which is not tested. With the
   tested size everywhere it is ~$135,000. With 12-month ranges (8 range nodes) it is ~$85,000.
+- **Spare disk space is not in the table.** Keeping 20% free adds ~$8,000.
 - **The Clio figure** is its servers and a full-history node at the same EC2 discount, plus ScyllaDB at
   $232,000, which covers devnet, testnet and mainnet together. If mainnet were only a third of that,
   Clio would be ~$105,000 and the two would cost about the same. **The mainnet share is the number to
   find out.**
-- **Not included:** S3 for the archive (~$5,000 a year), snapshots (~$12,000), traffic out to users,
+- **Not included on our side:** S3 for the archive (~$5,000 a year), snapshots (~$12,000), traffic out to users,
   the NFT service, engineering time, and the period when both systems run.
 
 ### Replacing s2
@@ -615,5 +620,5 @@ Compression on older eras and on month-size chunks; total archive size; full-his
 real full-history node, with parallel ranges; import time and state size of old months; a range node
 with 6 months, and requests spread over all of them; smaller machines for old ranges; several live
 nodes together over a real network; restoring from a snapshot; the traffic share of the Clio-only NFT
-methods; which methods the old-ledger requests use; engineering effort for Stage 2; current AWS prices;
+methods; which methods the old-ledger requests use; engineering effort for Stage 2;
 **mainnet-only ScyllaDB cost** (the $232k/year covers three networks).
